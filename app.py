@@ -91,10 +91,18 @@ STALE_PAGES = {}           # table key -> last good html, kept (even if old) for
 DB_DOWN_UNTIL = 0.0        # after a database failure, serve the saved page for a few seconds instead of retrying
 
 
+SPECIAL_CACHE = {}              # restaurant id -> (time, special or None)
+RESTAURANT_CACHE = {}           # slug -> (time, restaurant row or None)
+TENANT_MENU_CACHE = {}          # restaurant id -> (time, dishes)
+
+
 def invalidate_caches():
     """Call after any change to the menu or to the menu on/off switch."""
     MENU_CACHE["data"] = None
     SETTINGS_CACHE["data"] = None
+    SPECIAL_CACHE.clear()
+    RESTAURANT_CACHE.clear()
+    TENANT_MENU_CACHE.clear()
     PAGE_CACHE.clear()
 
 # Your WhatsApp number for the menu footer, digits only with the country code
@@ -116,7 +124,6 @@ DB_CONFIG = {
     "database": os.getenv("MYSQLDATABASE", "magicmandi"),
     "port": int(os.getenv("MYSQLPORT", 4000)),
     "ssl_disabled": False,
- "ssl_disabled": False,
     "connection_timeout": 5,   # never hang for minutes when the database is slow or waking up
 }
 
@@ -230,6 +237,47 @@ def init_db():
             INDEX idx_event_kind (kind, event_at)
         )
     ''')
+
+    # Today's special banner (one row) and the "finished for today" switch on dishes.
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS menu_special (
+            id INT PRIMARY KEY,
+            title VARCHAR(80) NOT NULL DEFAULT '',
+            details VARCHAR(200) NOT NULL DEFAULT '',
+            price VARCHAR(30) NOT NULL DEFAULT '',
+            active TINYINT(1) NOT NULL DEFAULT 0
+        )
+    ''')
+    cursor.execute("INSERT IGNORE INTO menu_special (id) VALUES (1)")
+
+    # More than one restaurant: each has a row here; its dishes carry restaurant_id.
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS restaurants (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            slug VARCHAR(40) NOT NULL,
+            name VARCHAR(80) NOT NULL,
+            phone VARCHAR(20) NOT NULL DEFAULT '',
+            logo VARCHAR(255) NOT NULL DEFAULT '',
+            banner VARCHAR(255) NOT NULL DEFAULT '',
+            enabled TINYINT(1) NOT NULL DEFAULT 1,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE KEY uq_restaurant_slug (slug)
+        )
+    ''')
+    cursor.execute("INSERT IGNORE INTO restaurants (id, slug, name) VALUES (1, 'magic-mandi', 'Magic Mandi & Grill')")
+    cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'menu' AND COLUMN_NAME = 'restaurant_id'")
+    if not cursor.fetchone()[0]:
+        cursor.execute("ALTER TABLE menu ADD COLUMN restaurant_id INT NOT NULL DEFAULT 1")
+        cursor.execute("ALTER TABLE menu ADD INDEX idx_menu_restaurant (restaurant_id)")
+    cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'menu' AND COLUMN_NAME = 'sold_out'")
+    if not cursor.fetchone()[0]:
+        cursor.execute("ALTER TABLE menu ADD COLUMN sold_out TINYINT(1) NOT NULL DEFAULT 0")
+    cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'menu_special' AND COLUMN_NAME = 'image'")
+    if not cursor.fetchone()[0]:
+        cursor.execute("ALTER TABLE menu_special ADD COLUMN image VARCHAR(255) NOT NULL DEFAULT ''")
 
     db.commit()
     cursor.close()
@@ -596,6 +644,16 @@ def debasa_admin_required(view):
     return wrapped
 
 
+def staff_required(view):
+    """Hotel staff (the /admin login) or the DEBASA owner can open this page."""
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if session.get('admin_logged_in') or session.get('debasa_admin_logged_in'):
+            return view(*args, **kwargs)
+        return redirect(url_for('admin_login'))
+    return wrapped
+
+
 def get_menu_settings():
     now = time.time()
     if (
@@ -620,6 +678,37 @@ def get_menu_settings():
     return settings
 
 
+def get_special(rid=1):
+    """Today's special for a restaurant's menu banner, or None. Never breaks the menu page."""
+    now = time.time()
+    hit = SPECIAL_CACHE.get(rid)
+    if hit and now - hit[0] < SETTINGS_CACHE_SECONDS:
+        return hit[1]
+    data = None
+    try:
+        cursor = get_db().cursor(dictionary=True)
+        try:
+            cursor.execute("SELECT title, details, price, image FROM menu_special WHERE id = %s AND active = 1", (rid,))
+            row = cursor.fetchone()
+        finally:
+            cursor.close()
+        if row and (row["title"] or "").strip():
+            img = str(row.get("image") or "").strip()
+            if not img:
+                row["img"] = ""
+            elif rid == 1 and not img.startswith("https://"):
+                row["img"] = ("https://wsrv.nl/?url=cdn.jsdelivr.net/gh/Michael-code-dot/hotel-qr-redirect@main/image/"
+                              + quote(img.lstrip("/")) + "&w=640&q=80&output=webp")
+            else:
+                row["img"] = _img_url(img)
+            data = row
+    except Exception:
+        app.logger.exception("SPECIAL LOOKUP FAILED")
+        return hit[1] if hit else None
+    SPECIAL_CACHE[rid] = (now, data)
+    return data
+
+
 def get_menu():
     now = time.time()
     if (
@@ -631,8 +720,9 @@ def get_menu():
     cursor = get_db().cursor(dictionary=True)
     try:
         cursor.execute("""
-            SELECT id, name, category, description, price, image
+            SELECT id, name, category, description, price, image, sold_out
             FROM menu
+            WHERE restaurant_id = 1
         """)
         menu = cursor.fetchall()
     finally:
@@ -723,7 +813,8 @@ def build_menu_page(table):
                 return STALE_PAGES[key]
             return "Menu temporarily unavailable. Please try again in a moment.", 503
 
-        html = render_template("index.html", menu=menu, table=table, whatsapp=WHATSAPP_NUMBER)
+        html = render_template("index.html", menu=menu, table=table, whatsapp=WHATSAPP_NUMBER,
+                               special=get_special())
         g.menu_shown = True
 
         if cacheable and len(PAGE_CACHE) < PAGE_CACHE_MAX:
@@ -888,6 +979,696 @@ def feedback_remove():
     return jsonify(ok=True, removed=removed)
 
 
+_LIVE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live menu controls</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#050403;color:#f3ead6;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 60px}
+.wrap{max-width:640px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#ffc24a}.sub{color:#a99f86;margin:0 0 18px;font-size:13.5px}
+.card{border:1px solid rgba(255,194,74,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
+h2{font-size:16px;margin:0 0 10px}label{display:block;font-size:12.5px;color:#a99f86;margin:10px 0 4px}
+input[type=text]{width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;color:#fff;font:inherit}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+button{padding:11px 16px;border-radius:999px;border:1px solid #ffc24a;background:#ffc24a;color:#2a1202;font:inherit;font-weight:800;cursor:pointer}
+button.ghost{background:transparent;color:#ffc24a}
+.sw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.07)}
+.sw:last-child{border:0}.nm{min-width:0}.nm b{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis}.nm small{color:#a99f86}
+.sw{flex-wrap:wrap}.nm{flex:1 1 100%}
+.pair{display:flex;gap:10px;flex:1 1 100%;margin-top:6px}
+.tg{flex:1;min-height:52px;padding:0 6px;font-size:15px;border-radius:14px;background:transparent;color:#8a8472;border:2px solid rgba(255,255,255,.14);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.tg:active{transform:scale(.97)}
+.tg.on.yes{background:#1fbf6a;border-color:#1fbf6a;color:#03170c}
+.tg.on.no{background:#e5484d;border-color:#e5484d;color:#fff}
+.sw.isoff .nm b{color:#ff9a9a}
+.chips{display:flex;gap:8px;margin:10px 0 4px}.chip{flex:1;min-height:44px;font-size:14px;background:transparent;color:#ffc24a}.chip.on{background:#ffc24a;color:#2a1202}
+.bar{position:sticky;top:0;z-index:5;background:#0b0907;padding:8px 0 4px}
+.cats{display:flex;gap:8px;overflow-x:auto;padding:6px 0 8px;scrollbar-width:none}.cats::-webkit-scrollbar{display:none}
+.cat{flex:0 0 auto;min-height:40px;padding:0 16px;font-size:13.5px;background:transparent;color:#d8cdb5;border:1px solid rgba(255,255,255,.18)}.cat.on{background:#fff;color:#111;border-color:#fff}
+.sw{padding:14px 0}.tg{font-size:16px;letter-spacing:.2px}.tg.on.yes{box-shadow:0 6px 20px -6px rgba(31,191,106,.7)}.tg.on.no{box-shadow:0 6px 20px -6px rgba(229,72,77,.7)}
+.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#111;border:1px solid #ffc24a;border-radius:999px;padding:10px 18px;opacity:0;transition:.25s;pointer-events:none}.msg.show{opacity:1}
+.dd{position:relative}.dd-btn{width:100%;display:flex;align-items:center;gap:12px;min-height:60px;padding:6px 12px;border-radius:14px;background:#000;color:#fff;border:1px solid rgba(255,255,255,.25);font-weight:700;text-align:left}
+.dd-ph{flex:0 0 46px;width:46px;height:46px;border-radius:12px;background:#1a1510;overflow:hidden;display:block}.dd-ph img{width:100%;height:100%;object-fit:cover;display:block}
+.dd-tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px}.dd-ar{color:#ffc24a}
+.dd-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;background:#0e0b08;border:1px solid rgba(255,194,74,.5);border-radius:16px;padding:10px;box-shadow:0 20px 50px rgba(0,0,0,.7)}.dd.open .dd-pop{display:block}
+.dd-list{max-height:52vh;overflow-y:auto;margin-top:8px;-webkit-overflow-scrolling:touch}
+.dd-it{width:100%;display:flex;align-items:center;gap:12px;padding:8px;margin:0;border:0;border-radius:12px;background:transparent;color:#fff;text-align:left;font-weight:400}.dd-it:active,.dd-it:hover{background:rgba(255,194,74,.14)}
+.dd-nm{min-width:0}.dd-nm b{display:block;font-size:15.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis}.dd-nm small{color:#a99f86}
+.chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:20px;height:20px}
+</style></head><body><div class="wrap">
+<h1>Live menu controls</h1><p class="sub">Changes show on the customer menu within a few seconds.</p>
+
+<div class="card"><h2>🔥 Today's special</h2>
+<label>Pick the dish</label>
+<div class="dd" id="dd"><button type="button" class="dd-btn" id="ddBtn"><span class="dd-ph" id="ddPh">{% if sp.image %}<img src="{{ sp.image if sp.image.startswith('https://') else 'https://wsrv.nl/?url=cdn.jsdelivr.net/gh/Michael-code-dot/hotel-qr-redirect@main/image/' ~ (sp.image|urlencode) ~ '&w=120&h=120&fit=cover&q=70&output=webp' }}" alt="">{% endif %}</span><span class="dd-tx" id="ddTx">{{ sp.title or 'Choose a dish...' }}</span><span class="dd-ar">&#9662;</span></button>
+<div class="dd-pop" id="ddPop"><input type="text" id="ddQ" placeholder="Search dishes..." autocomplete="off"><div class="dd-list" id="ddList">
+{% for d in dishes %}<button type="button" class="dd-it" data-t="{{ d.name }}" data-p="{{ d.price_txt }}" data-i="{{ d.image or '' }}" data-th="{{ d.thumb or '' }}" data-d="{{ d.description }}" data-s="{{ (d.name ~ ' ' ~ d.category)|lower }}"><span class="dd-ph">{% if d.thumb %}<img src="{{ d.thumb }}" alt="" loading="lazy">{% endif %}</span><span class="dd-nm"><b>{{ d.name }}</b><small>{{ d.category }}{% if d.price_txt %} &middot; {{ d.price_txt }}{% endif %}</small></span></button>{% endfor %}
+</div></div></div>
+<input type="hidden" id="spT" value="{{ sp.title }}"><input type="hidden" id="spI" value="{{ sp.image or '' }}">
+<label>Short details (optional)</label><input type="text" id="spD" maxlength="200" value="{{ sp.details }}" placeholder="e.g. Serves 3, with salad and drink">
+<label>Price (optional)</label><input type="text" id="spP" maxlength="30" value="{{ sp.price }}" placeholder="e.g. KSh 2,500">
+<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA" style="margin:0;color:#f3ead6">Show it on the menu</label></div>
+<div class="row"><button id="spSave" type="button">Save special</button><button id="spOff" type="button" class="ghost">Remove banner</button></div></div>
+
+<div class="card"><h2>Available or not</h2><p class="sub" style="margin-top:0">Tap <b>Not available</b> when a dish is finished. It shows greyed out on the menu. Tap <b>Available</b> to bring it back.</p>
+<div class="bar"><input type="text" id="q" placeholder="Search dishes...">
+<div class="chips"><button type="button" class="chip tg2 on" data-f="all">All</button><button type="button" class="chip tg2" data-f="off">Not available <span id="offN"></span></button></div>
+<div class="cats"><button type="button" class="cat on" data-c="">All dishes</button>{% for c in dishes|map(attribute='category')|unique|list %}<button type="button" class="cat" data-c="{{ c|lower }}">{{ c }}</button>{% endfor %}</div></div>
+<div id="list">{% for d in dishes %}<div class="sw{% if d.sold_out %} isoff{% endif %}" data-c="{{ d.category|lower }}" data-n="{{ (d.name ~ ' ' ~ d.category)|lower }}" data-off="{{ 1 if d.sold_out else 0 }}"><div class="nm"><b>{{ d.name }}</b><small>{{ d.category }}</small></div><div class="pair"><button type="button" class="tg yes{% if not d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="0">Available</button><button type="button" class="tg no{% if d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="1">Not available</button></div></div>{% endfor %}</div>
+<div class="row"><button type="button" id="allOn" class="ghost" style="width:100%;min-height:48px">Make every dish available again</button></div></div></div>
+<p class="sub"><a href="/manage_menu" style="color:#ffc24a">Edit menu</a>{% if owner %} · <a href="/debasa-admin/analytics" style="color:#ffc24a">Analytics</a>{% endif %}</p>
+</div><div class="msg" id="msg"></div>
+<script>
+var CSRF={{ csrf_token()|tojson }};
+function say(t){var m=document.getElementById("msg");m.textContent=t;m.classList.add("show");setTimeout(function(){m.classList.remove("show")},2200)}
+function post(url,body){return fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(body)}).then(function(r){return r.json()})}
+function saveSp(active){post("/debasa-admin/live/special",{title:spT.value,details:spD.value,price:spP.value,image:spI.value,active:active}).then(function(j){if(!j.ok){say(j.error||"Could not save");return}spA.checked=active;say(active?"Special is live":"Banner removed")}).catch(function(){say("No connection")})}
+var dd=document.getElementById("dd");
+ddBtn.onclick=function(){dd.classList.toggle("open");if(dd.classList.contains("open")){ddQ.value="";ddFilter();setTimeout(function(){ddQ.focus()},50)}};
+function ddFilter(){var v=ddQ.value.toLowerCase();document.querySelectorAll("#ddList .dd-it").forEach(function(b){b.style.display=b.dataset.s.indexOf(v)<0?"none":""})}
+ddQ.oninput=ddFilter;
+document.getElementById("ddList").addEventListener("click",function(e){var b=e.target.closest(".dd-it");if(!b)return;
+ spT.value=b.dataset.t;spI.value=b.dataset.i;ddTx.textContent=b.dataset.t;ddPh.innerHTML=b.dataset.th?'<img src="'+b.dataset.th+'" alt="">':"";
+ if(b.dataset.p)spP.value=b.dataset.p;if(!spD.value.trim()&&b.dataset.d)spD.value=b.dataset.d.slice(0,200);
+ dd.classList.remove("open");spA.checked=true});
+document.addEventListener("click",function(e){if(!dd.contains(e.target))dd.classList.remove("open")});
+spSave.onclick=function(){if(!spT.value.trim()){say("Pick a dish first");return}saveSp(spA.checked)};
+spOff.onclick=function(){saveSp(false)};
+var filt="all",cat="";
+function count(){var n=document.querySelectorAll("#list .sw.isoff").length;offN.textContent=n?"("+n+")":""}
+function apply(){var v=q.value.toLowerCase();document.querySelectorAll("#list .sw").forEach(function(r){var hide=r.dataset.n.indexOf(v)<0||(filt==="off"&&r.dataset.off!=="1")||(cat&&r.dataset.c!==cat);r.style.display=hide?"none":""})}
+function setRow(r,off){r.dataset.off=off?"1":"0";r.classList.toggle("isoff",off);r.querySelector(".yes").classList.toggle("on",!off);r.querySelector(".no").classList.toggle("on",off);count();apply()}
+document.getElementById("list").addEventListener("click",function(e){var b=e.target.closest(".tg");if(!b)return;var r=b.closest(".sw"),off=b.dataset.v==="1";
+ if((r.dataset.off==="1")===off)return;
+ setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);
+ var body={id:+b.dataset.id,sold_out:off};
+ post("/debasa-admin/live/soldout",body).catch(function(){return post("/debasa-admin/live/soldout",body)}).then(function(j){if(!j.ok){setRow(r,!off);say("Could not save, try again");return}say(off?"Not available":"Available again")}).catch(function(){setRow(r,!off);say("No connection")})});
+q.oninput=apply;
+document.querySelectorAll(".tg2").forEach(function(c){c.onclick=function(){filt=c.dataset.f;document.querySelectorAll(".tg2").forEach(function(x){x.classList.toggle("on",x===c)});apply()}});
+allOn.onclick=function(){if(!confirm("Make every dish available again?"))return;post("/debasa-admin/live/soldout-all",{}).then(function(j){if(!j.ok){say("Could not save");return}document.querySelectorAll("#list .sw").forEach(function(r){setRow(r,false)});say("All dishes available")}).catch(function(){say("No connection")})};
+document.querySelectorAll(".cat").forEach(function(c){c.onclick=function(){cat=c.dataset.c;document.querySelectorAll(".cat").forEach(function(x){x.classList.toggle("on",x===c)});apply()}});
+count();
+</script></body></html>"""
+
+
+@app.route("/debasa-admin/live")
+@app.route("/admin/live")
+@staff_required
+def debasa_live():
+    conn = None
+    try:
+        conn = db_pool.get_connection()
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT title, details, price, active, image FROM menu_special WHERE id = 1")
+        sp = cur.fetchone() or {"title": "", "details": "", "price": "", "active": 0, "image": ""}
+        cur.execute("SELECT id, name, category, description, price, image, sold_out FROM menu WHERE restaurant_id = 1 ORDER BY category, name")
+        dishes = cur.fetchall()
+        for d in dishes:
+            im = str(d.get("image") or "").strip()
+            d["thumb"] = ("https://wsrv.nl/?url=cdn.jsdelivr.net/gh/Michael-code-dot/hotel-qr-redirect@main/image/"
+                          + quote(im.lstrip("/")) + "&w=120&h=120&fit=cover&q=70&output=webp") if im and not im.startswith("https://") else im
+            try:
+                d["price_txt"] = "KSh {:,.0f}".format(float(d.get("price") or 0))
+            except (TypeError, ValueError):
+                d["price_txt"] = ""
+            d["description"] = str(d.get("description") or "")[:200]
+        cur.close()
+    finally:
+        if conn is not None:
+            conn.close()
+    return render_template_string(_LIVE_PAGE, sp=sp, dishes=dishes, owner=bool(session.get("debasa_admin_logged_in")))
+
+
+@app.route("/debasa-admin/live/special", methods=["POST"])
+@staff_required
+@limiter.limit("60 per hour")
+def debasa_live_special():
+    data = request.get_json(silent=True) or {}
+    title = str(data.get("title") or "").strip()[:80]
+    details = str(data.get("details") or "").strip()[:200]
+    price = str(data.get("price") or "").strip()[:30]
+    image = str(data.get("image") or "").strip()[:255]
+    if any(ch in image for ch in '<>"\'\\') or image.lower().startswith(("javascript:", "data:", "http:")):
+        image = ""
+    active = 1 if data.get("active") and title else 0
+    conn = None
+    try:
+        conn = db_pool.get_connection()
+        cur = conn.cursor()
+        cur.execute("UPDATE menu_special SET title=%s, details=%s, price=%s, active=%s, image=%s WHERE id = 1",
+                    (title, details, price, active, image))
+        conn.commit()
+        cur.close()
+    except Exception:
+        app.logger.exception("SPECIAL SAVE FAILED")
+        return jsonify(ok=False, error="Could not save"), 503
+    finally:
+        if conn is not None:
+            conn.close()
+    invalidate_caches()
+    return jsonify(ok=True)
+
+
+@app.route("/debasa-admin/live/soldout", methods=["POST"])
+@staff_required
+@limiter.limit("300 per hour")
+def debasa_live_soldout():
+    data = request.get_json(silent=True) or {}
+    try:
+        dish_id = int(data.get("id"))
+    except (TypeError, ValueError):
+        return jsonify(ok=False), 400
+    conn = None
+    try:
+        conn = db_pool.get_connection()
+        cur = conn.cursor()
+        cur.execute("UPDATE menu SET sold_out = %s WHERE id = %s", (1 if data.get("sold_out") else 0, dish_id))
+        conn.commit()
+        cur.close()
+    except Exception:
+        app.logger.exception("SOLDOUT SAVE FAILED")
+        return jsonify(ok=False), 503
+    finally:
+        if conn is not None:
+            conn.close()
+    invalidate_caches()
+    return jsonify(ok=True)
+
+
+@app.route("/debasa-admin/live/soldout-all", methods=["POST"])
+@staff_required
+@limiter.limit("60 per hour")
+def debasa_live_soldout_all():
+    conn = None
+    try:
+        conn = db_pool.get_connection()
+        cur = conn.cursor()
+        cur.execute("UPDATE menu SET sold_out = 0 WHERE restaurant_id = 1")
+        conn.commit()
+        cur.close()
+    except Exception:
+        app.logger.exception("SOLDOUT ALL FAILED")
+        return jsonify(ok=False), 503
+    finally:
+        if conn is not None:
+            conn.close()
+    invalidate_caches()
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Call waiter. A guest taps the button, the table shows up on the staff screen
+# (/debasa-admin/waiter) with a beep. Kept in memory on purpose: no database
+# cost, instant, and a restart only clears calls that were already minutes old.
+# ---------------------------------------------------------------------------
+WAITER_CALLS = {}                 # table -> time the call was made
+WAITER_LOCK = threading.Lock()
+WAITER_EXPIRE = 30 * 60
+
+
+def _waiter_clean():
+    cut = time.time() - WAITER_EXPIRE
+    for k in [k for k, t in WAITER_CALLS.items() if t < cut]:
+        WAITER_CALLS.pop(k, None)
+
+
+@app.route("/waiter-call", methods=["POST"])
+@csrf.exempt
+@limiter.limit("300 per hour")
+def waiter_call():
+    data = request.get_json(silent=True) or {}
+    table = str(data.get("table") or "").strip()
+    ua = request.headers.get("User-Agent", "")
+    if not ua or BOT_RE.search(ua):
+        return jsonify(ok=True)
+    if not (table.isalnum() and 0 < len(table) <= 6):
+        return jsonify(ok=False, error="table"), 400
+    with WAITER_LOCK:
+        _waiter_clean()
+        again = table in WAITER_CALLS
+        if not again and len(WAITER_CALLS) < 100:
+            WAITER_CALLS[table] = time.time()
+    return jsonify(ok=True, already=again)
+
+
+@app.route("/debasa-admin/waiter.json")
+@debasa_admin_required
+def waiter_json():
+    with WAITER_LOCK:
+        _waiter_clean()
+        now = time.time()
+        calls = sorted(({"table": k, "secs": int(now - t)} for k, t in WAITER_CALLS.items()),
+                       key=lambda c: -c["secs"])
+    resp = jsonify(calls=calls)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/debasa-admin/waiter/done", methods=["POST"])
+@debasa_admin_required
+@limiter.limit("600 per hour")
+def waiter_done():
+    data = request.get_json(silent=True) or {}
+    with WAITER_LOCK:
+        WAITER_CALLS.pop(str(data.get("table") or ""), None)
+    return jsonify(ok=True)
+
+
+_WAITER_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waiter calls</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#000;color:#f3ead6;font:16px/1.4 system-ui,Segoe UI,Roboto,sans-serif;padding:16px;min-height:100vh}
+.top{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px}
+h1{margin:0;font-size:22px;color:#ffc24a}
+button{font:inherit;font-weight:800;border-radius:999px;cursor:pointer}
+.snd{padding:9px 14px;border:1px solid #4dff9d;background:transparent;color:#4dff9d}.snd.on{background:#4dff9d;color:#06210f}
+.empty{margin-top:22vh;text-align:center;color:#8f8670;font-size:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
+.c{border:2px solid #ff7ad9;border-radius:20px;padding:18px;text-align:center;background:rgba(255,122,217,.1);box-shadow:0 0 26px -6px #ff7ad9;animation:pulse 1.4s ease-in-out infinite}
+.c.old{border-color:#ff5252;background:rgba(255,82,82,.14);box-shadow:0 0 26px -4px #ff5252}
+@keyframes pulse{50%{transform:scale(1.025)}}
+.t{font-size:44px;font-weight:900;color:#fff;line-height:1.1}.s{margin:6px 0 14px;color:#d8cdb5;font-size:15px}
+.c button{width:100%;padding:12px;border:0;background:#ffc24a;color:#2a1202;font-size:16px}
+.st{position:fixed;left:0;right:0;bottom:0;padding:8px;text-align:center;font-size:12.5px;color:#8f8670;background:#000}
+</style></head><body>
+<div class="top"><h1>🔔 Waiter calls</h1><button class="snd" id="snd" type="button">Turn sound on</button></div>
+<div id="list"></div><div class="st" id="st">Connecting...</div>
+<script>
+var CSRF={{ csrf_token()|tojson }}, known={}, ctx=null, soundOn=false, last=0;
+function beep(){ if(!soundOn||!ctx) return; try{ [0,.28,.56].forEach(function(d){ var o=ctx.createOscillator(), g=ctx.createGain(); o.frequency.value=880; o.connect(g); g.connect(ctx.destination); g.gain.setValueAtTime(.0001,ctx.currentTime+d); g.gain.exponentialRampToValueAtTime(.5,ctx.currentTime+d+.02); g.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+d+.22); o.start(ctx.currentTime+d); o.stop(ctx.currentTime+d+.25); }); }catch(e){} if(navigator.vibrate) navigator.vibrate([300,150,300]); }
+document.getElementById("snd").onclick=function(){ try{ ctx=ctx||new (window.AudioContext||window.webkitAudioContext)(); ctx.resume(); soundOn=true; this.textContent="Sound on 🔊"; this.classList.add("on"); beep(); }catch(e){} try{ if(navigator.wakeLock) navigator.wakeLock.request("screen"); }catch(e){} };
+function mins(s){ return s<60 ? "just now" : Math.floor(s/60)+" min ago"; }
+function draw(calls){ var box=document.getElementById("list"); box.textContent="";
+  if(!calls.length){ var e=document.createElement("div"); e.className="empty"; e.textContent="No one is calling. All good ✅"; box.appendChild(e); return; }
+  var g=document.createElement("div"); g.className="grid";
+  calls.forEach(function(c){ var d=document.createElement("div"); d.className="c"+(c.secs>180?" old":"");
+    var t=document.createElement("div"); t.className="t"; t.textContent="Table "+c.table;
+    var s=document.createElement("div"); s.className="s"; s.textContent=mins(c.secs);
+    var b=document.createElement("button"); b.type="button"; b.textContent="✔ Done, served";
+    b.onclick=function(){ fetch("/debasa-admin/waiter/done",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify({table:c.table})}).then(function(){ poll(); }); };
+    d.appendChild(t); d.appendChild(s); d.appendChild(b); g.appendChild(d); }); box.appendChild(g); }
+function poll(){ if(document.hidden) return;
+  fetch("/debasa-admin/waiter.json",{credentials:"same-origin",cache:"no-store",headers:{Accept:"application/json"}}).then(function(r){ if(r.status===401||r.redirected){ throw new Error("login"); } return r.json(); }).then(function(j){
+    var fresh=false; j.calls.forEach(function(c){ if(!known[c.table]) fresh=true; }); known={}; j.calls.forEach(function(c){ known[c.table]=1; });
+    draw(j.calls); if(fresh) beep(); last=Date.now(); document.getElementById("st").textContent="Live · updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  }).catch(function(e){ document.getElementById("st").textContent= e.message==="login" ? "Please log in again" : "No connection, retrying..."; }); }
+poll(); setInterval(poll,4000); document.addEventListener("visibilitychange",function(){ if(!document.hidden) poll(); });
+</script></body></html>"""
+
+
+@app.route("/debasa-admin/waiter")
+@debasa_admin_required
+def waiter_screen():
+    return render_template_string(_WAITER_PAGE)
+
+
+# ---------------------------------------------------------------------------
+# More restaurants. Each one has its own menu page at /r/<name> with its own name,
+# logo, banner, phone and dishes. The hotel keeps working at "/" exactly as before.
+# You (the DEBASA admin) manage them at /debasa-admin/restaurants.
+# ---------------------------------------------------------------------------
+TENANT_IMG_BASE = "https://cdn.jsdelivr.net/gh/Michael-code-dot/hotel-qr-redirect@main/image/"
+SLUG_RE = re.compile(r"[a-z0-9-]{1,40}")
+
+
+def _clean_name(v):
+    return re.sub(r"[^A-Za-z0-9 &'.\-]", "", str(v or "")).strip()[:60]
+
+
+def _slugify(v):
+    return re.sub(r"[^a-z0-9]+", "-", str(v or "").lower()).strip("-")[:40] or "restaurant"
+
+
+def _img_url(v):
+    v = str(v or "").strip()
+    if not v:
+        return ""
+    if v.startswith("https://"):
+        return v
+    return TENANT_IMG_BASE + quote(v.lstrip("/"))
+
+
+def _clean_phone(v):
+    n = re.sub(r"\D", "", str(v or ""))
+    if n.startswith("0") and len(n) == 10:
+        n = "254" + n[1:]
+    return n[:15]
+
+
+def _initial_logo(name):
+    from html import escape as _esc
+    letter = (name.strip()[:1] or "M").upper()
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><defs>'
+           '<radialGradient id="g" cx="35%%" cy="30%%"><stop offset="0" stop-color="#ffe27a"/>'
+           '<stop offset="1" stop-color="#ff7a1a"/></radialGradient></defs>'
+           '<rect width="200" height="200" fill="url(#g)"/>'
+           '<text x="100" y="138" font-size="110" font-weight="800" text-anchor="middle" '
+           'font-family="Arial,sans-serif" fill="#2a1202">%s</text></svg>') % _esc(letter)
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+
+
+def _brand_swap(page, name):
+    """The menu template is written for the hotel; swap its name for this restaurant's."""
+    esc = name.replace("&", "&amp;")
+    for old, new in (
+        ("MAGIC MANDI &amp; GRILL", esc.upper()),
+        ("Magic Mandi &amp; Grill", esc),
+        (" in Nairobi. \U0001F1F0\U0001F1EA", ". \U0001F1F0\U0001F1EA"),
+        ("Magic Mandi & Grill Hotel", name),
+        ("Magic Mandi & Grill", name),
+        ("Magic Mandi", name),
+        ("Taste the Legacy", "Welcome"),
+    ):
+        page = page.replace(old, new)
+    return page
+
+
+def get_restaurant_by_slug(slug):
+    now = time.time()
+    hit = RESTAURANT_CACHE.get(slug)
+    if hit and now - hit[0] < 15:
+        return hit[1]
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled FROM restaurants WHERE slug = %s", (slug,))
+        row = cur.fetchone()
+    finally:
+        cur.close()
+    if len(RESTAURANT_CACHE) < 200:
+        RESTAURANT_CACHE[slug] = (now, row)
+    return row
+
+
+def get_tenant_menu(rid):
+    now = time.time()
+    hit = TENANT_MENU_CACHE.get(rid)
+    if hit and now - hit[0] < CACHE_DURATION:
+        return hit[1]
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, name, category, description, price, image, sold_out FROM menu "
+                    "WHERE restaurant_id = %s ORDER BY category, name", (rid,))
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+    TENANT_MENU_CACHE[rid] = (now, rows)
+    return rows
+
+
+def _build_tenant_page(slug, table):
+    rest = get_restaurant_by_slug(slug)
+    if not rest or not rest["enabled"]:
+        return None
+    menu = get_tenant_menu(rest["id"])
+    cats = []
+    for m in menu:
+        c = (m["category"] or "").strip()
+        if c and c not in cats:
+            cats.append(c)
+    name = rest["name"]
+    view = {"name": name, "logo_url": _img_url(rest["logo"]) or _initial_logo(name),
+            "banner_url": _img_url(rest["banner"])}
+    page = render_template("index.html", menu=menu, table=table, whatsapp=_clean_phone(rest["phone"]),
+                           special=get_special(rest["id"]), rest=view, categories=cats)
+    return _brand_swap(page, name)
+
+
+@app.route("/r/<slug>", strict_slashes=False)
+def tenant_menu(slug):
+    if slug == "magic-mandi":
+        return redirect(url_for("index", **request.args))
+    if not SLUG_RE.fullmatch(slug):
+        return "Menu not found.", 404
+    table = request.args.get("table")
+    cacheable = table is None or (table.isalnum() and len(table) <= 6)
+    key = "t:%s:%s" % (slug, table or "")
+    page = None
+    if cacheable:
+        hit = PAGE_CACHE.get(key)
+        if hit and time.time() - hit[0] < PAGE_CACHE_SECONDS:
+            page = hit[1]
+    if page is None:
+        global DB_DOWN_UNTIL
+        if time.time() < DB_DOWN_UNTIL and key in STALE_PAGES:
+            page = STALE_PAGES[key]
+        else:
+            with CACHE_LOCK:
+                try:
+                    page = _build_tenant_page(slug, table)
+                except Exception:
+                    app.logger.exception("TENANT PAGE FAILED")
+                    DB_DOWN_UNTIL = time.time() + 10
+                    if key in STALE_PAGES:
+                        page = STALE_PAGES[key]
+                    else:
+                        return "Menu temporarily unavailable. Please try again in a moment.", 503
+                else:
+                    if page is None:
+                        return "This menu is not available.", 404
+                    if cacheable and len(PAGE_CACHE) < PAGE_CACHE_MAX:
+                        PAGE_CACHE[key] = (time.time(), page)
+                        if len(STALE_PAGES) < PAGE_CACHE_MAX:
+                            STALE_PAGES[key] = page
+    if "gzip" in request.headers.get("Accept-Encoding", ""):
+        response = make_response(gzip_html(page))
+        response.headers["Content-Encoding"] = "gzip"
+    else:
+        response = make_response(page)
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
+    response.headers["Vary"] = "Accept-Encoding"
+    return response
+
+
+_REST_STYLE = r"""<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#050403;color:#f3ead6;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 70px}
+.wrap{max-width:720px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#ffc24a}h2{font-size:16px;margin:0 0 10px}
+.sub{color:#a99f86;margin:0 0 16px;font-size:13.5px}a{color:#ffc24a}
+.card{border:1px solid rgba(255,194,74,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
+label{display:block;font-size:12.5px;color:#a99f86;margin:10px 0 4px}
+input[type=text],input[type=number],textarea{width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;color:#fff;font:inherit}
+textarea{min-height:70px}.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+button{padding:11px 16px;border-radius:999px;border:1px solid #ffc24a;background:#ffc24a;color:#2a1202;font:inherit;font-weight:800;cursor:pointer}
+button.ghost{background:transparent;color:#ffc24a}button.red{background:transparent;color:#ff9a9a;border-color:#ff9a9a}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:520px){.g2{grid-template-columns:1fr}}
+.r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.07)}.r:last-child{border:0}
+.r small{color:#a99f86;display:block}.pill{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid #4dff9d;color:#4dff9d}.pill.off{border-color:#ff9a9a;color:#ff9a9a}
+details{border-bottom:1px solid rgba(255,255,255,.07);padding:8px 0}summary{cursor:pointer;display:flex;justify-content:space-between;gap:10px;font-weight:700;list-style:none}
+.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#111;border:1px solid #ffc24a;border-radius:999px;padding:10px 18px;opacity:0;transition:.25s;pointer-events:none;z-index:9}.msg.show{opacity:1}
+.chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:20px;height:20px}
+.qrs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:12px}.qr{background:#fff;color:#000;border-radius:12px;padding:10px;text-align:center;font-weight:800}.qr img{width:100%;height:auto}
+code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all}
+@media print{body{background:#fff}.noprint{display:none!important}.qrs{grid-template-columns:repeat(3,1fr)}}
+</style>"""
+
+_REST_LIST_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Restaurants</title>""" + _REST_STYLE + r"""</head><body><div class="wrap">
+<h1>Restaurants on DEBASA QR</h1><p class="sub">Each restaurant gets its own menu link. Magic Mandi stays at the main address.</p>
+<div class="card"><h2>Your restaurants</h2>
+{% for r in rows %}<div class="r"><div><b>{{ r.name }}</b><small>{{ base }}/r/{{ r.slug }}{% if r.id == 1 %} (main menu is the home page){% endif %}</small></div>
+<div>{% if r.id == 1 %}<span class="pill">Main</span>{% else %}<span class="pill {% if not r.enabled %}off{% endif %}">{{ 'Live' if r.enabled else 'Off' }}</span> <a href="/debasa-admin/restaurants/{{ r.id }}"><button type="button" class="ghost">Manage</button></a>{% endif %}</div></div>{% endfor %}</div>
+<div class="card"><h2>Add a restaurant</h2>
+<label>Restaurant name</label><input type="text" id="n" maxlength="60" placeholder="e.g. Pilau Palace">
+<label>WhatsApp / phone (optional)</label><input type="text" id="p" maxlength="20" placeholder="e.g. 0712345678">
+<div class="row"><button type="button" id="go">Create restaurant</button></div>
+<p class="sub" style="margin-top:12px">After creating, open it to add the logo, banner, dishes and QR codes.</p></div>
+<p class="sub"><a href="/debasa-admin/live">Live menu controls</a> · <a href="/debasa-admin/analytics">Analytics</a></p>
+</div><div class="msg" id="msg"></div>
+<script>
+var CSRF={{ csrf_token()|tojson }};
+function say(t){var m=document.getElementById("msg");m.textContent=t;m.classList.add("show");setTimeout(function(){m.classList.remove("show")},2600)}
+document.getElementById("go").onclick=function(){var name=document.getElementById("n").value.trim();if(!name){say("Type the restaurant name");return}
+fetch("/debasa-admin/restaurants/api",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify({action:"create",name:name,phone:document.getElementById("p").value})}).then(function(r){return r.json()}).then(function(j){if(!j.ok){say(j.error||"Could not create");return}location.href="/debasa-admin/restaurants/"+j.id}).catch(function(){say("No connection")})};
+</script></body></html>"""
+
+_REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ r.name }}</title>""" + _REST_STYLE + r"""</head><body><div class="wrap">
+<p class="sub noprint"><a href="/debasa-admin/restaurants">← All restaurants</a></p>
+<h1>{{ r.name }}</h1><p class="sub">Menu link: <code>{{ base }}/r/{{ r.slug }}</code> · <a href="/r/{{ r.slug }}" target="_blank">Open menu</a></p>
+
+<div class="card noprint"><h2>Details</h2>
+<label>Name</label><input type="text" id="dn" maxlength="60" value="{{ r.name }}">
+<label>WhatsApp / phone</label><input type="text" id="dp" maxlength="20" value="{{ r.phone }}">
+<label>Logo (file inside the GitHub <code>image</code> folder, e.g. <code>{{ r.slug }}/logo.png</code>)</label><input type="text" id="dl" maxlength="255" value="{{ r.logo }}">
+<label>Banner (e.g. <code>{{ r.slug }}/banner.jpg</code>, optional)</label><input type="text" id="db" maxlength="255" value="{{ r.banner }}">
+<div class="chk"><input type="checkbox" id="de" {% if r.enabled %}checked{% endif %}><label for="de" style="margin:0;color:#f3ead6">Menu is live</label></div>
+<div class="row"><button type="button" id="saveD">Save details</button></div></div>
+
+<div class="card noprint"><h2>🔥 Today's special</h2>
+<label>Title</label><input type="text" id="spT" maxlength="80" value="{{ sp.title }}">
+<label>Short details</label><input type="text" id="spD" maxlength="200" value="{{ sp.details }}">
+<label>Price</label><input type="text" id="spP" maxlength="30" value="{{ sp.price }}">
+<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA" style="margin:0;color:#f3ead6">Show it on the menu</label></div>
+<div class="row"><button type="button" id="saveS">Save special</button></div></div>
+
+<div class="card noprint"><h2>Add a dish</h2>
+<div class="g2"><div><label>Name</label><input type="text" id="an" maxlength="255"></div><div><label>Price (KSh)</label><input type="number" id="ap" min="1" step="any" inputmode="decimal"></div></div>
+<div class="g2"><div><label>Category</label><input type="text" id="ac" maxlength="100" list="cats" placeholder="e.g. Mains"></div><div><label>Photo (e.g. {{ r.slug }}/pilau.jpg)</label><input type="text" id="ai" maxlength="255"></div></div>
+<datalist id="cats">{% for c in cats %}<option value="{{ c }}">{% endfor %}</datalist>
+<label>Description</label><textarea id="ad" maxlength="1000"></textarea>
+<div class="row"><button type="button" id="addD">Add dish</button></div></div>
+
+<div class="card noprint"><h2>Dishes ({{ dishes|length }})</h2>
+{% for d in dishes %}<details data-id="{{ d.id }}"><summary><span>{{ d.name }}</span><span>KSh {{ '{:,.0f}'.format(d.price|float) }}{% if d.sold_out %} · <span class="pill off">Finished</span>{% endif %}</span></summary>
+<div class="g2"><div><label>Name</label><input type="text" class="f-name" maxlength="255" value="{{ d.name }}"></div><div><label>Price</label><input type="number" class="f-price" step="any" value="{{ d.price|float }}"></div></div>
+<div class="g2"><div><label>Category</label><input type="text" class="f-cat" maxlength="100" list="cats" value="{{ d.category }}"></div><div><label>Photo</label><input type="text" class="f-img" maxlength="255" value="{{ d.image or '' }}"></div></div>
+<label>Description</label><textarea class="f-desc" maxlength="1000">{{ d.description or '' }}</textarea>
+<div class="row"><button type="button" class="save">Save</button><button type="button" class="ghost fin">{{ 'Back on menu' if d.sold_out else 'Mark finished' }}</button><button type="button" class="red del">Delete</button></div></details>{% else %}<p class="sub">No dishes yet. Add the first one above.</p>{% endfor %}</div>
+
+<div class="card"><h2>Table QR codes</h2>
+<p class="sub noprint">Each QR opens the menu with the table number. Print and stick on the tables.</p>
+<div class="row noprint" style="margin-top:0"><input type="number" id="tn" min="1" max="60" value="10" style="width:90px"><button type="button" id="mk">Make QR codes</button><button type="button" class="ghost" id="pr">Print</button></div>
+<div class="qrs" id="qrs"></div></div>
+</div><div class="msg" id="msg"></div>
+<script>
+var CSRF={{ csrf_token()|tojson }}, RID={{ r.id }}, BASE={{ (base ~ '/r/' ~ r.slug)|tojson }};
+function say(t){var m=document.getElementById("msg");m.textContent=t;m.classList.add("show");setTimeout(function(){m.classList.remove("show")},2600)}
+function api(b){b.rid=RID;return fetch("/debasa-admin/restaurants/api",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(b)}).then(function(r){return r.json()})}
+function go(b,ok,reload){api(b).then(function(j){if(!j.ok){say(j.error||"Could not save");return}say(ok);if(reload)setTimeout(function(){location.reload()},500)}).catch(function(){say("No connection")})}
+function v(id){return document.getElementById(id).value}
+saveD.onclick=function(){go({action:"update",name:v("dn"),phone:v("dp"),logo:v("dl"),banner:v("db"),enabled:de.checked},"Saved",true)};
+saveS.onclick=function(){go({action:"special",title:v("spT"),details:v("spD"),price:v("spP"),active:spA.checked},"Special saved",false)};
+addD.onclick=function(){go({action:"dish_add",name:v("an"),price:v("ap"),category:v("ac"),image:v("ai"),description:v("ad")},"Dish added",true)};
+document.querySelectorAll("details").forEach(function(d){var id=+d.dataset.id;
+ d.querySelector(".save").onclick=function(){go({action:"dish_update",id:id,name:d.querySelector(".f-name").value,price:d.querySelector(".f-price").value,category:d.querySelector(".f-cat").value,image:d.querySelector(".f-img").value,description:d.querySelector(".f-desc").value},"Saved",true)};
+ d.querySelector(".fin").onclick=function(){go({action:"dish_finished",id:id,finished:/Mark/.test(this.textContent)},"Done",true)};
+ d.querySelector(".del").onclick=function(){if(confirm("Delete this dish?"))go({action:"dish_delete",id:id},"Deleted",true)}});
+mk.onclick=function(){var n=Math.max(1,Math.min(60,+tn.value||10)),h="";for(var i=1;i<=n;i++){var u=BASE+"?table="+i;h+='<div class="qr"><img alt="Table '+i+'" src="https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=6&data='+encodeURIComponent(u)+'"><div>Table '+i+'</div></div>'}document.getElementById("qrs").innerHTML=h};
+pr.onclick=function(){if(!document.querySelector(".qr"))mk.onclick();setTimeout(function(){window.print()},900)};
+</script></body></html>"""
+
+
+def _rest_base():
+    base = request.host_url.rstrip("/")
+    if base.startswith("http://") and "localhost" not in base and "127.0.0.1" not in base:
+        base = "https://" + base[len("http://"):]
+    return base
+
+
+@app.route("/debasa-admin/restaurants")
+@debasa_admin_required
+def debasa_restaurants():
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, slug, name, enabled FROM restaurants ORDER BY id")
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+    return render_template_string(_REST_LIST_PAGE, rows=rows, base=_rest_base())
+
+
+@app.route("/debasa-admin/restaurants/<int:rid>")
+@debasa_admin_required
+def debasa_restaurant(rid):
+    if rid == 1:
+        return redirect(url_for("debasa_restaurants"))
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled FROM restaurants WHERE id = %s", (rid,))
+        r = cur.fetchone()
+        if not r:
+            return "Not found", 404
+        cur.execute("SELECT title, details, price, active FROM menu_special WHERE id = %s", (rid,))
+        sp = cur.fetchone() or {"title": "", "details": "", "price": "", "active": 0}
+        cur.execute("SELECT id, name, category, description, price, image, sold_out FROM menu "
+                    "WHERE restaurant_id = %s ORDER BY category, name", (rid,))
+        dishes = cur.fetchall()
+    finally:
+        cur.close()
+    cats = sorted({(d["category"] or "").strip() for d in dishes if (d["category"] or "").strip()})
+    return render_template_string(_REST_MANAGE_PAGE, r=r, sp=sp, dishes=dishes, cats=cats, base=_rest_base())
+
+
+@app.route("/debasa-admin/restaurants/api", methods=["POST"])
+@debasa_admin_required
+@limiter.limit("600 per hour")
+def debasa_restaurants_api():
+    d = request.get_json(silent=True) or {}
+    action = str(d.get("action") or "")
+    conn = None
+    try:
+        conn = db_pool.get_connection()
+        cur = conn.cursor()
+        if action == "create":
+            name = _clean_name(d.get("name"))
+            if len(name) < 2:
+                return jsonify(ok=False, error="Type a restaurant name (letters and numbers)."), 400
+            base_slug = _slugify(name)
+            slug, n = base_slug, 1
+            while True:
+                cur.execute("SELECT COUNT(*) FROM restaurants WHERE slug = %s", (slug,))
+                if not cur.fetchone()[0] and slug != "magic-mandi":
+                    break
+                n += 1
+                slug = "%s-%d" % (base_slug[:36], n)
+            cur.execute("INSERT INTO restaurants (slug, name, phone) VALUES (%s, %s, %s)",
+                        (slug, name, _clean_phone(d.get("phone"))))
+            rid = cur.lastrowid
+            cur.execute("INSERT IGNORE INTO menu_special (id) VALUES (%s)", (rid,))
+            conn.commit()
+            invalidate_caches()
+            return jsonify(ok=True, id=rid, slug=slug)
+
+        try:
+            rid = int(d.get("rid"))
+        except (TypeError, ValueError):
+            return jsonify(ok=False, error="Bad request"), 400
+        if rid <= 1:
+            return jsonify(ok=False, error="The main menu is managed in the old admin."), 400
+        cur.execute("SELECT COUNT(*) FROM restaurants WHERE id = %s", (rid,))
+        if not cur.fetchone()[0]:
+            return jsonify(ok=False, error="Restaurant not found"), 404
+
+        if action == "update":
+            name = _clean_name(d.get("name"))
+            if len(name) < 2:
+                return jsonify(ok=False, error="Name is too short."), 400
+            cur.execute("UPDATE restaurants SET name=%s, phone=%s, logo=%s, banner=%s, enabled=%s WHERE id=%s",
+                        (name, _clean_phone(d.get("phone")), str(d.get("logo") or "").strip()[:255],
+                         str(d.get("banner") or "").strip()[:255], 1 if d.get("enabled") else 0, rid))
+        elif action == "special":
+            title = str(d.get("title") or "").strip()[:80]
+            cur.execute("INSERT IGNORE INTO menu_special (id) VALUES (%s)", (rid,))
+            cur.execute("UPDATE menu_special SET title=%s, details=%s, price=%s, active=%s, image='' WHERE id=%s",
+                        (title, str(d.get("details") or "").strip()[:200], str(d.get("price") or "").strip()[:30],
+                         1 if d.get("active") and title else 0, rid))
+        elif action in ("dish_add", "dish_update"):
+            name = str(d.get("name") or "").strip()[:255]
+            try:
+                price = Decimal(str(d.get("price")))
+                if not price.is_finite() or price <= 0 or price >= 10000000:
+                    raise ValueError
+            except (InvalidOperation, ValueError):
+                price = None
+            if not name or price is None:
+                return jsonify(ok=False, error="Enter a name and a price above zero."), 400
+            cat = (str(d.get("category") or "").strip() or "Menu")[:100]
+            desc = str(d.get("description") or "").strip()[:1000]
+            img = str(d.get("image") or "").strip()[:255]
+            if action == "dish_add":
+                cur.execute("INSERT INTO menu (name, category, description, price, image, restaurant_id) "
+                            "VALUES (%s, %s, %s, %s, %s, %s)", (name, cat, desc, price, img, rid))
+            else:
+                cur.execute("UPDATE menu SET name=%s, category=%s, description=%s, price=%s, image=%s "
+                            "WHERE id=%s AND restaurant_id=%s", (name, cat, desc, price, img, int(d.get("id")), rid))
+        elif action == "dish_finished":
+            cur.execute("UPDATE menu SET sold_out=%s WHERE id=%s AND restaurant_id=%s",
+                        (1 if d.get("finished") else 0, int(d.get("id")), rid))
+        elif action == "dish_delete":
+            cur.execute("DELETE FROM menu WHERE id=%s AND restaurant_id=%s", (int(d.get("id")), rid))
+        else:
+            return jsonify(ok=False, error="Unknown action"), 400
+        conn.commit()
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="Bad request"), 400
+    except Exception:
+        app.logger.exception("RESTAURANT API FAILED")
+        return jsonify(ok=False, error="Could not save. Please try again."), 503
+    finally:
+        if conn is not None:
+            conn.close()
+    invalidate_caches()
+    return jsonify(ok=True)
+
+
 @app.route("/debasa-admin/ratings")
 @debasa_admin_required
 def debasa_ratings():
@@ -963,7 +1744,14 @@ def debasa_admin_logout():
 def admin():
     if not restaurant_menu_is_enabled():
         return render_payment_required()
-    return render_template("admin.html")
+    page = render_template("admin.html")
+    link = '<a href="/admin/live" class="button button-secondary">Finished dishes &amp; today\'s special</a>'
+    marker = re.search(r'<a [^>]*>\s*Manage menu\s*</a>', page)
+    if marker:
+        page = page[:marker.end()] + "\n" + link + page[marker.end():]
+    else:
+        page = page.replace("</body>", '<div style="position:fixed;left:16px;bottom:16px;z-index:50">' + link + "</div></body>", 1)
+    return page
 
 
 @app.route("/debasa-admin/subscriptions")
@@ -1989,7 +2777,7 @@ def _desc_key(row):
 def _description_plan(replace_all=False):
     cur = get_db().cursor(dictionary=True)
     try:
-        cur.execute("SELECT id, name, description, image FROM menu ORDER BY category, name")
+        cur.execute("SELECT id, name, description, image FROM menu WHERE restaurant_id = 1 ORDER BY category, name")
         rows = cur.fetchall()
     finally:
         cur.close()
@@ -2040,7 +2828,7 @@ def debasa_descriptions():
 def debasa_backup_csv():
     cur = get_db().cursor()
     try:
-        cur.execute("SELECT id, name, category, description, price, image FROM menu ORDER BY id")
+        cur.execute("SELECT id, name, category, description, price, image FROM menu WHERE restaurant_id = 1 ORDER BY id")
         rows = cur.fetchall()
     finally:
         cur.close()
@@ -2111,7 +2899,7 @@ def manage_menu():
     try:
         database = get_db()
         cursor = database.cursor(dictionary=True)
-        cursor.execute("SELECT * FROM menu")
+        cursor.execute("SELECT * FROM menu WHERE restaurant_id = 1")
         menu = cursor.fetchall()
         cursor.close()
 
@@ -2127,7 +2915,7 @@ def manage_menu():
             ins_cursor.close()
 
             fetch_cursor = database.cursor(dictionary=True)
-            fetch_cursor.execute("SELECT * FROM menu")
+            fetch_cursor.execute("SELECT * FROM menu WHERE restaurant_id = 1")
             menu = fetch_cursor.fetchall()
             fetch_cursor.close()
     except Exception:

@@ -723,7 +723,7 @@
         #dust { display: none; }
     }
 
-    .quick { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin-bottom:40px; }
+    .quick { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:16px; margin-bottom:40px; }
     .quick-card { position:relative; overflow:hidden; display:flex; flex-direction:column; gap:4px; padding:22px 20px 20px;
         border-radius:20px; text-decoration:none; color:var(--text); background:linear-gradient(160deg,#0f0e0a,#050505);
         border:1px solid var(--line); transition:transform .45s var(--ease), border-color .3s, box-shadow .4s; }
@@ -742,6 +742,7 @@
     .quick-card.main .qi { color:#241800; background:rgba(0,0,0,.12); border-color:rgba(0,0,0,.22); }
     .quick-card.main b { color:#1a1200; } .quick-card.main small { color:rgba(26,18,0,.75); } .quick-card.main .go { color:#1a1200; }
     @media (max-width:1100px){ .quick{grid-template-columns:repeat(2,minmax(0,1fr));} }
+    @media (max-width:520px){ .quick{grid-template-columns:repeat(2,minmax(0,1fr));} }
     @media (max-width:520px){ .quick{gap:12px;} .quick-card{padding:18px 16px;} .quick-card b{font-size:16px;} .quick-card small{font-size:11.5px;} }
 </style>
 </head>
@@ -787,6 +788,18 @@
                 <a class="nav-item" href="{{ url_for('debasa_analytics') }}">
                     <span class="nav-icon">▥</span>
                     <span class="nav-text">Analytics</span>
+                </a>
+            </li>
+            <li>
+                <a class="nav-item" href="/debasa-admin/restaurants">
+                    <span class="nav-icon">🏨</span>
+                    <span class="nav-text">Restaurants</span>
+                </a>
+            </li>
+            <li>
+                <a class="nav-item" href="/debasa-admin/live">
+                    <span class="nav-icon">⚡</span>
+                    <span class="nav-text">Live menu</span>
                 </a>
             </li>
         </ul>
@@ -872,6 +885,8 @@
             <a class="quick-card main" href="{{ url_for('create_debasa_subscription') }}"><span class="go">↗</span><span class="qi">＋</span><b>Add subscription</b><small>Register a new hotel or restaurant</small></a>
             <a class="quick-card" href="{{ url_for('debasa_analytics') }}"><span class="go">↗</span><span class="qi">📊</span><b>Analytics</b><small>Scans, tables, guests, devices</small></a>
             <a class="quick-card" href="{{ url_for('debasa_backup_csv') }}"><span class="go">↗</span><span class="qi">⬇</span><b>Backup menu</b><small>Download all dishes as a file</small></a>
+            <a class="quick-card" href="/debasa-admin/restaurants"><span class="go">↗</span><span class="qi">🏨</span><b>Restaurants</b><small>Add other hotels, menus and QR codes</small></a>
+            <a class="quick-card" href="/debasa-admin/live"><span class="go">↗</span><span class="qi">⚡</span><b>Live menu</b><small>Available / not available, today's special</small></a>
         </section>
 
         <!-- METRIC CARDS -->
