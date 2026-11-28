@@ -1005,7 +1005,10 @@ button.ghost{background:transparent;color:#ffc24a}
 .cats{display:flex;gap:8px;overflow-x:auto;padding:6px 0 8px;scrollbar-width:none}.cats::-webkit-scrollbar{display:none}
 .cat{flex:0 0 auto;min-height:40px;padding:0 16px;font-size:13.5px;background:transparent;color:#d8cdb5;border:1px solid rgba(255,255,255,.18)}.cat.on{background:#fff;color:#111;border-color:#fff}
 .sw{padding:14px 0}.tg{font-size:16px;letter-spacing:.2px}.tg.on.yes{box-shadow:0 6px 20px -6px rgba(31,191,106,.7)}.tg.on.no{box-shadow:0 6px 20px -6px rgba(229,72,77,.7)}
-.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#111;border:1px solid #ffc24a;border-radius:999px;padding:10px 18px;opacity:0;transition:.25s;pointer-events:none}.msg.show{opacity:1}
+.msg{position:fixed;left:50%;top:14px;z-index:99;transform:translate(-50%,-14px);max-width:90vw;text-align:center;background:#111;border:2px solid #ffc24a;border-radius:16px;padding:14px 22px;font-size:16px;font-weight:800;box-shadow:0 14px 40px rgba(0,0,0,.7);opacity:0;transition:.22s;pointer-events:none}.msg.show{opacity:1;transform:translate(-50%,0)}.msg.ok{border-color:#1fbf6a;color:#7dffb2}.msg.bad{border-color:#e5484d;color:#ff9a9a}
+.nm{position:relative}.st{position:absolute;right:0;top:2px;font-style:normal;font-size:13.5px;font-weight:800}
+@keyframes fl{0%{background:var(--fc)}100%{background:transparent}}.sw.fy{--fc:rgba(31,191,106,.28);animation:fl .9s ease-out}.sw.fn{--fc:rgba(229,72,77,.3);animation:fl .9s ease-out}
+button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!important;border-color:#1fbf6a!important;color:#03170c!important}
 .dd{position:relative}.dd-btn{width:100%;display:flex;align-items:center;gap:12px;min-height:60px;padding:6px 12px;border-radius:14px;background:#000;color:#fff;border:1px solid rgba(255,255,255,.25);font-weight:700;text-align:left}
 .dd-ph{flex:0 0 46px;width:46px;height:46px;border-radius:12px;background:#1a1510;overflow:hidden;display:block}.dd-ph img{width:100%;height:100%;object-fit:cover;display:block}
 .dd-tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px}.dd-ar{color:#ffc24a}
@@ -1033,15 +1036,18 @@ button.ghost{background:transparent;color:#ffc24a}
 <div class="bar"><input type="text" id="q" placeholder="Search dishes...">
 <div class="chips"><button type="button" class="chip tg2 on" data-f="all">All</button><button type="button" class="chip tg2" data-f="off">Not available <span id="offN"></span></button></div>
 <div class="cats"><button type="button" class="cat on" data-c="">All dishes</button>{% for c in dishes|map(attribute='category')|unique|list %}<button type="button" class="cat" data-c="{{ c|lower }}">{{ c }}</button>{% endfor %}</div></div>
-<div id="list">{% for d in dishes %}<div class="sw{% if d.sold_out %} isoff{% endif %}" data-c="{{ d.category|lower }}" data-n="{{ (d.name ~ ' ' ~ d.category)|lower }}" data-off="{{ 1 if d.sold_out else 0 }}"><div class="nm"><b>{{ d.name }}</b><small>{{ d.category }}</small></div><div class="pair"><button type="button" class="tg yes{% if not d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="0">Available</button><button type="button" class="tg no{% if d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="1">Not available</button></div></div>{% endfor %}</div>
+<div id="list">{% for d in dishes %}<div class="sw{% if d.sold_out %} isoff{% endif %}" data-c="{{ d.category|lower }}" data-n="{{ (d.name ~ ' ' ~ d.category)|lower }}" data-off="{{ 1 if d.sold_out else 0 }}"><div class="nm"><b>{{ d.name }}</b><small>{{ d.category }}</small><em class="st"></em></div><div class="pair"><button type="button" class="tg yes{% if not d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="0">Available</button><button type="button" class="tg no{% if d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="1">Not available</button></div></div>{% endfor %}</div>
 <div class="row"><button type="button" id="allOn" class="ghost" style="width:100%;min-height:48px">Make every dish available again</button></div></div></div>
 <p class="sub"><a href="/manage_menu" style="color:#ffc24a">Edit menu</a>{% if owner %} · <a href="/debasa-admin/analytics" style="color:#ffc24a">Analytics</a>{% endif %}</p>
 </div><div class="msg" id="msg"></div>
 <script>
 var CSRF={{ csrf_token()|tojson }};
-function say(t){var m=document.getElementById("msg");m.textContent=t;m.classList.add("show");setTimeout(function(){m.classList.remove("show")},2200)}
+function say(t,ok){var m=document.getElementById("msg");m.textContent=t;m.className="msg show "+(ok===false?"bad":"ok");clearTimeout(say.t);say.t=setTimeout(function(){m.classList.remove("show")},2400)}
+function st(r,t,c){var e=r.querySelector(".st");e.textContent=t;e.style.color=c;clearTimeout(e._t);if(c!=="#ffc24a")e._t=setTimeout(function(){e.textContent=""},2200)}
+function flash(r,c){r.classList.remove("fy","fn");void r.offsetWidth;r.classList.add(c)}
+function btnBusy(b,txt,fn){var o=b.textContent;b.textContent=txt;b.classList.add("busy");return function(ok,after){b.classList.remove("busy");b.textContent=ok?"\u2713 "+after:o;if(ok){b.classList.add("done");setTimeout(function(){b.classList.remove("done");b.textContent=o},1600)}}}
 function post(url,body){return fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(body)}).then(function(r){return r.json()})}
-function saveSp(active){post("/debasa-admin/live/special",{title:spT.value,details:spD.value,price:spP.value,image:spI.value,active:active}).then(function(j){if(!j.ok){say(j.error||"Could not save");return}spA.checked=active;say(active?"Special is live":"Banner removed")}).catch(function(){say("No connection")})}
+function saveSp(active,btn){var end=btnBusy(btn,"Saving...");post("/debasa-admin/live/special",{title:spT.value,details:spD.value,price:spP.value,image:spI.value,active:active}).then(function(j){if(!j.ok){end(false);say(j.error||"Could not save",false);return}spA.checked=active;end(true,active?"Saved":"Removed");say(active?"\u2713 Special is live on the menu":"\u2713 Banner removed",true)}).catch(function(){end(false);say("No connection",false)})}
 var dd=document.getElementById("dd");
 ddBtn.onclick=function(){dd.classList.toggle("open");if(dd.classList.contains("open")){ddQ.value="";ddFilter();setTimeout(function(){ddQ.focus()},50)}};
 function ddFilter(){var v=ddQ.value.toLowerCase();document.querySelectorAll("#ddList .dd-it").forEach(function(b){b.style.display=b.dataset.s.indexOf(v)<0?"none":""})}
@@ -1051,20 +1057,20 @@ document.getElementById("ddList").addEventListener("click",function(e){var b=e.t
  if(b.dataset.p)spP.value=b.dataset.p;if(!spD.value.trim()&&b.dataset.d)spD.value=b.dataset.d.slice(0,200);
  dd.classList.remove("open");spA.checked=true});
 document.addEventListener("click",function(e){if(!dd.contains(e.target))dd.classList.remove("open")});
-spSave.onclick=function(){if(!spT.value.trim()){say("Pick a dish first");return}saveSp(spA.checked)};
-spOff.onclick=function(){saveSp(false)};
+spSave.onclick=function(){if(!spT.value.trim()){say("Pick a dish first",false);return}saveSp(spA.checked,spSave)};
+spOff.onclick=function(){saveSp(false,spOff)};
 var filt="all",cat="";
 function count(){var n=document.querySelectorAll("#list .sw.isoff").length;offN.textContent=n?"("+n+")":""}
 function apply(){var v=q.value.toLowerCase();document.querySelectorAll("#list .sw").forEach(function(r){var hide=r.dataset.n.indexOf(v)<0||(filt==="off"&&r.dataset.off!=="1")||(cat&&r.dataset.c!==cat);r.style.display=hide?"none":""})}
 function setRow(r,off){r.dataset.off=off?"1":"0";r.classList.toggle("isoff",off);r.querySelector(".yes").classList.toggle("on",!off);r.querySelector(".no").classList.toggle("on",off);count();apply()}
 document.getElementById("list").addEventListener("click",function(e){var b=e.target.closest(".tg");if(!b)return;var r=b.closest(".sw"),off=b.dataset.v==="1";
  if((r.dataset.off==="1")===off)return;
- setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);
+ setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);st(r,"Saving...","#ffc24a");
  var body={id:+b.dataset.id,sold_out:off};
- post("/debasa-admin/live/soldout",body).catch(function(){return post("/debasa-admin/live/soldout",body)}).then(function(j){if(!j.ok){setRow(r,!off);say("Could not save, try again");return}say(off?"Not available":"Available again")}).catch(function(){setRow(r,!off);say("No connection")})});
+ post("/debasa-admin/live/soldout",body).catch(function(){return post("/debasa-admin/live/soldout",body)}).then(function(j){if(!j.ok){setRow(r,!off);st(r,"\u2715 Not saved","#ff9a9a");flash(r,"fn");say("Could not save, try again",false);return}st(r,"\u2713 Saved","#7dffb2");flash(r,off?"fn":"fy");say(off?"\u2713 Marked NOT available":"\u2713 Available again",true)}).catch(function(){setRow(r,!off);st(r,"\u2715 Not saved","#ff9a9a");flash(r,"fn");say("No connection",false)})});
 q.oninput=apply;
 document.querySelectorAll(".tg2").forEach(function(c){c.onclick=function(){filt=c.dataset.f;document.querySelectorAll(".tg2").forEach(function(x){x.classList.toggle("on",x===c)});apply()}});
-allOn.onclick=function(){if(!confirm("Make every dish available again?"))return;post("/debasa-admin/live/soldout-all",{}).then(function(j){if(!j.ok){say("Could not save");return}document.querySelectorAll("#list .sw").forEach(function(r){setRow(r,false)});say("All dishes available")}).catch(function(){say("No connection")})};
+allOn.onclick=function(){if(!confirm("Make every dish available again?"))return;var end=btnBusy(allOn,"Saving...");post("/debasa-admin/live/soldout-all",{}).then(function(j){if(!j.ok){end(false);say("Could not save",false);return}end(true,"Done");document.querySelectorAll("#list .sw").forEach(function(r){setRow(r,false)});say("\u2713 All dishes available",true)}).catch(function(){end(false);say("No connection",false)})};
 document.querySelectorAll(".cat").forEach(function(c){c.onclick=function(){cat=c.dataset.c;document.querySelectorAll(".cat").forEach(function(x){x.classList.toggle("on",x===c)});apply()}});
 count();
 </script></body></html>"""
@@ -1490,7 +1496,8 @@ _REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-
 <label>Logo (file inside the GitHub <code>image</code> folder, e.g. <code>{{ r.slug }}/logo.png</code>)</label><input type="text" id="dl" maxlength="255" value="{{ r.logo }}">
 <label>Banner (e.g. <code>{{ r.slug }}/banner.jpg</code>, optional)</label><input type="text" id="db" maxlength="255" value="{{ r.banner }}">
 <div class="chk"><input type="checkbox" id="de" {% if r.enabled %}checked{% endif %}><label for="de" style="margin:0;color:#f3ead6">Menu is live</label></div>
-<div class="row"><button type="button" id="saveD">Save details</button></div></div>
+<div class="row"><button type="button" id="saveD">Save details</button></div>
+<div class="row" style="margin-top:22px;padding-top:14px;border-top:1px solid rgba(255,255,255,.1)"><button type="button" id="delR" class="ghost" style="color:#ff8a8a;border-color:#ff8a8a">Delete this restaurant</button></div></div>
 
 <div class="card noprint"><h2>🔥 Today's special</h2>
 <label>Title</label><input type="text" id="spT" maxlength="80" value="{{ sp.title }}">
@@ -1525,6 +1532,7 @@ function api(b){b.rid=RID;return fetch("/debasa-admin/restaurants/api",{method:"
 function go(b,ok,reload){api(b).then(function(j){if(!j.ok){say(j.error||"Could not save");return}say(ok);if(reload)setTimeout(function(){location.reload()},500)}).catch(function(){say("No connection")})}
 function v(id){return document.getElementById(id).value}
 saveD.onclick=function(){go({action:"update",name:v("dn"),phone:v("dp"),logo:v("dl"),banner:v("db"),enabled:de.checked},"Saved",true)};
+delR.onclick=function(){if(!confirm("Delete this restaurant and ALL its dishes? This cannot be undone."))return;if(!confirm("Last check: delete it for good?"))return;api({action:"delete_restaurant"}).then(function(j){if(!j.ok){say(j.error||"Could not delete");return}say("Deleted");setTimeout(function(){location.href="/debasa-admin/restaurants"},700)}).catch(function(){say("No connection")})};
 saveS.onclick=function(){go({action:"special",title:v("spT"),details:v("spD"),price:v("spP"),active:spA.checked},"Special saved",false)};
 addD.onclick=function(){go({action:"dish_add",name:v("an"),price:v("ap"),category:v("ac"),image:v("ai"),description:v("ad")},"Dish added",true)};
 document.querySelectorAll("details").forEach(function(d){var id=+d.dataset.id;
@@ -1654,6 +1662,10 @@ def debasa_restaurants_api():
                         (1 if d.get("finished") else 0, int(d.get("id")), rid))
         elif action == "dish_delete":
             cur.execute("DELETE FROM menu WHERE id=%s AND restaurant_id=%s", (int(d.get("id")), rid))
+        elif action == "delete_restaurant":
+            cur.execute("DELETE FROM menu WHERE restaurant_id=%s", (rid,))
+            cur.execute("DELETE FROM menu_special WHERE id=%s", (rid,))
+            cur.execute("DELETE FROM restaurants WHERE id=%s", (rid,))
         else:
             return jsonify(ok=False, error="Unknown action"), 400
         conn.commit()
