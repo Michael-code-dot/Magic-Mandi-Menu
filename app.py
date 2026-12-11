@@ -275,6 +275,14 @@ def init_db():
     if not cursor.fetchone()[0]:
         cursor.execute("ALTER TABLE menu ADD COLUMN sold_out TINYINT(1) NOT NULL DEFAULT 0")
     cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'debasa_qr_settings' AND COLUMN_NAME = 'menu_override'")
+    if not cursor.fetchone()[0]:
+        cursor.execute("ALTER TABLE debasa_qr_settings ADD COLUMN menu_override TINYINT(1) NOT NULL DEFAULT 0")
+    cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'debasa_qr_settings' AND COLUMN_NAME = 'main_subscription_id'")
+    if not cursor.fetchone()[0]:
+        cursor.execute("ALTER TABLE debasa_qr_settings ADD COLUMN main_subscription_id INT NULL")
+    cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'menu_special' AND COLUMN_NAME = 'image'")
     if not cursor.fetchone()[0]:
         cursor.execute("ALTER TABLE menu_special ADD COLUMN image VARCHAR(255) NOT NULL DEFAULT ''")
@@ -288,16 +296,49 @@ init_db()
 
 # Connection pool instead of opening/closing a fresh MySQL connection on
 # every single request.
-db_pool = pooling.MySQLConnectionPool(
-    pool_name="magic_mandi_pool",
-    pool_size=10,
-    **DB_CONFIG
-)
+def _make_pool():
+    # read/write timeouts stop a request from waiting for ~20 minutes on a connection
+    # that TiDB has silently closed (that froze the site three times on 9-10 Dec).
+    try:
+        return pooling.MySQLConnectionPool(
+            pool_name="magic_mandi_pool", pool_size=10,
+            read_timeout=15, write_timeout=15, **DB_CONFIG)
+    except (TypeError, AttributeError, ValueError):
+        app.logger.warning("This mysql-connector version has no read_timeout; running without it")
+        return pooling.MySQLConnectionPool(
+            pool_name="magic_mandi_pool", pool_size=10, **DB_CONFIG)
+
+
+db_pool = _make_pool()
+
+POOL_IDLE_PING_SECONDS = 30
+
+
+def get_pool_conn():
+    """A pooled connection that is checked first if it has been idle for a while,
+    so a connection that TiDB closed is replaced instead of hanging the request."""
+    conn = db_pool.get_connection()
+    try:
+        raw = getattr(conn, "_cnx", None) or conn
+        now = time.time()
+        if now - getattr(raw, "_mm_last", 0) > POOL_IDLE_PING_SECONDS:
+            try:
+                conn.ping(reconnect=True, attempts=2, delay=0)
+            except Exception:
+                app.logger.warning("Pooled DB connection was dead; reconnecting")
+                try:
+                    conn.reconnect(attempts=2, delay=0)
+                except Exception:
+                    pass
+        raw._mm_last = now
+    except Exception:
+        pass
+    return conn
 
 
 def get_db():
     if 'db' not in g:
-        g.db = db_pool.get_connection()
+        g.db = get_pool_conn()
     return g.db
 
 
@@ -452,7 +493,7 @@ def flush_scans():
 
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         cur.executemany(
             """
@@ -487,7 +528,7 @@ def seed_last_seen():
     same phone is not counted twice just because the server restarted."""
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         now_dt = now_local()
         cur.execute(
@@ -654,6 +695,47 @@ def staff_required(view):
     return wrapped
 
 
+def _norm_name(text):
+    return re.sub(r"[^a-z0-9]", "", str(text or "").lower().replace("&", "and"))
+
+
+def _main_subscription_state(cursor, main_id, menu_name=""):
+    """Does the subscription that runs the MAIN menu still allow it to be on?
+
+    Returns (allowed, reason, subscription_id, expiry_date). Never raises: if anything
+    is wrong, or there is no subscription record at all, the menu is NOT switched off.
+    A "pending" subscription (not yet confirmed paid) does not switch the menu off either.
+    """
+    try:
+        row = None
+        cols = "id, status, start_date, expiry_date, grace_days"
+        if main_id:
+            cursor.execute("SELECT " + cols + " FROM debasa_subscription WHERE id = %s", (main_id,))
+            row = cursor.fetchone()
+        if not row:
+            cursor.execute("SELECT " + cols + ", customer_name FROM debasa_subscription ORDER BY id ASC")
+            rows = cursor.fetchall()
+            want = _norm_name(menu_name)
+            row = next((r for r in rows if want and _norm_name(r.get("customer_name")) == want), None)
+            if row is None and rows:
+                row = rows[0]
+        if not row:
+            return True, "", None, None
+        status = (row["status"] or "pending").lower()
+        expiry = row["expiry_date"]
+        grace = int(row.get("grace_days") or 0)
+        if status == "pending":
+            return True, "", row["id"], expiry
+        if status != "active":
+            return False, "Subscription is " + status, row["id"], expiry
+        if date.today() > expiry + timedelta(days=grace):
+            return False, "Subscription expired on " + expiry.strftime("%d %b %Y"), row["id"], expiry
+        return True, "", row["id"], expiry
+    except Exception:
+        app.logger.exception("MAIN SUBSCRIPTION CHECK FAILED")
+        return True, "", None, None
+
+
 def get_menu_settings():
     now = time.time()
     if (
@@ -665,11 +747,23 @@ def get_menu_settings():
     cursor = get_db().cursor(dictionary=True)
     try:
         cursor.execute("""
-            SELECT restaurant_name, menu_enabled
+            SELECT restaurant_name, menu_enabled, main_subscription_id, menu_override
             FROM debasa_qr_settings
             WHERE id = 1
         """)
         settings = cursor.fetchone()
+        if settings:
+            # The menu is on only if the owner switch is on AND the subscription is paid up.
+            allowed, reason, sub_id, _exp = _main_subscription_state(cursor, settings.get("main_subscription_id"), settings.get("restaurant_name"))
+            forced = bool(settings.get("menu_override"))
+            settings["menu_enabled_manual"] = bool(settings["menu_enabled"])
+            # on = owner switch on AND (subscription paid up OR the owner chose "turn on anyway")
+            settings["menu_enabled"] = bool(settings["menu_enabled"]) and (allowed or forced)
+            settings["sub_allowed"] = allowed
+            settings["forced_on"] = bool(settings["menu_enabled"]) and not allowed and forced
+            settings["auto_off_reason"] = "" if (allowed or forced) else reason
+            settings["auto_reason_text"] = reason
+            settings["sub_id"] = sub_id
     finally:
         cursor.close()
 
@@ -846,13 +940,15 @@ def log_event():
     vid, _ = get_visitor()
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         now = now_local()
         # the same phone opening it again within 5 minutes counts once
         cur.execute("SELECT id FROM menu_events WHERE visitor_id=%s AND kind=%s AND event_at >= %s LIMIT 1",
                     (vid, kind, now - timedelta(minutes=(30 if kind == "ai_use" else 5))))
         if not cur.fetchone():
+            if not table_no:
+                table_no = _last_table(cur, vid, now)
             cur.execute("INSERT INTO menu_events (event_at, visitor_id, kind, table_no) VALUES (%s, %s, %s, %s)",
                         (now, vid, kind, table_no))
             conn.commit()
@@ -889,16 +985,19 @@ def rate_menu():
 
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         now = now_local()
         cur.execute(
             "SELECT id FROM menu_ratings WHERE visitor_id=%s AND rated_at >= %s "
             "ORDER BY id DESC LIMIT 1", (vid, now - timedelta(hours=12)))
         row = cur.fetchone()
+        if not table_no:
+            table_no = _last_table(cur, vid, now)
         if row:
-            cur.execute("UPDATE menu_ratings SET stars=%s, comment=%s, rated_at=%s WHERE id=%s",
-                        (stars, comment, now, row[0]))
+            cur.execute("UPDATE menu_ratings SET stars=%s, comment=%s, rated_at=%s, "
+                        "table_no=COALESCE(NULLIF(%s, ''), table_no) WHERE id=%s",
+                        (stars, comment, now, table_no, row[0]))
         else:
             cur.execute("INSERT INTO menu_ratings (rated_at, visitor_id, stars, comment, table_no) "
                         "VALUES (%s, %s, %s, %s, %s)", (now, vid, stars, comment, table_no))
@@ -953,7 +1052,7 @@ def feedback_remove():
         return jsonify(ok=False), 400
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         if mode == "one":
             try:
@@ -983,16 +1082,16 @@ _LIVE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><met
 <title>Live menu controls</title>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#050403;color:#f3ead6;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 60px}
-.wrap{max-width:640px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#ffc24a}.sub{color:#a99f86;margin:0 0 18px;font-size:13.5px}
-.card{border:1px solid rgba(255,194,74,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
-h2{font-size:16px;margin:0 0 10px}label{display:block;font-size:12.5px;color:#a99f86;margin:10px 0 4px}
+body{margin:0;background:#020204;color:#eaf2ff;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 60px}
+.wrap{max-width:640px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#5ef2ff}.sub{color:#8b94a8;margin:0 0 18px;font-size:13.5px}
+.card{border:1px solid rgba(94,242,255,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
+h2{font-size:16px;margin:0 0 10px}label{display:block;font-size:12.5px;color:#8b94a8;margin:10px 0 4px}
 input[type=text]{width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;color:#fff;font:inherit}
 .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-button{padding:11px 16px;border-radius:999px;border:1px solid #ffc24a;background:#ffc24a;color:#2a1202;font:inherit;font-weight:800;cursor:pointer}
-button.ghost{background:transparent;color:#ffc24a}
+button{padding:11px 16px;border-radius:999px;border:1px solid #5ef2ff;background:#5ef2ff;color:#03121c;font:inherit;font-weight:800;cursor:pointer}
+button.ghost{background:transparent;color:#5ef2ff}
 .sw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.07)}
-.sw:last-child{border:0}.nm{min-width:0}.nm b{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis}.nm small{color:#a99f86}
+.sw:last-child{border:0}.nm{min-width:0}.nm b{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis}.nm small{color:#8b94a8}
 .sw{flex-wrap:wrap}.nm{flex:1 1 100%}
 .pair{display:flex;gap:10px;flex:1 1 100%;margin-top:6px}
 .tg{flex:1;min-height:52px;padding:0 6px;font-size:15px;border-radius:14px;background:transparent;color:#8a8472;border:2px solid rgba(255,255,255,.14);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
@@ -1000,22 +1099,22 @@ button.ghost{background:transparent;color:#ffc24a}
 .tg.on.yes{background:#1fbf6a;border-color:#1fbf6a;color:#03170c}
 .tg.on.no{background:#e5484d;border-color:#e5484d;color:#fff}
 .sw.isoff .nm b{color:#ff9a9a}
-.chips{display:flex;gap:8px;margin:10px 0 4px}.chip{flex:1;min-height:44px;font-size:14px;background:transparent;color:#ffc24a}.chip.on{background:#ffc24a;color:#2a1202}
+.chips{display:flex;gap:8px;margin:10px 0 4px}.chip{flex:1;min-height:44px;font-size:14px;background:transparent;color:#5ef2ff}.chip.on{background:#5ef2ff;color:#03121c}
 .bar{position:sticky;top:0;z-index:5;background:#0b0907;padding:8px 0 4px}
 .cats{display:flex;gap:8px;overflow-x:auto;padding:6px 0 8px;scrollbar-width:none}.cats::-webkit-scrollbar{display:none}
-.cat{flex:0 0 auto;min-height:40px;padding:0 16px;font-size:13.5px;background:transparent;color:#d8cdb5;border:1px solid rgba(255,255,255,.18)}.cat.on{background:#fff;color:#111;border-color:#fff}
+.cat{flex:0 0 auto;min-height:40px;padding:0 16px;font-size:13.5px;background:transparent;color:#b4bdd2;border:1px solid rgba(255,255,255,.18)}.cat.on{background:#fff;color:#111;border-color:#fff}
 .sw{padding:14px 0}.tg{font-size:16px;letter-spacing:.2px}.tg.on.yes{box-shadow:0 6px 20px -6px rgba(31,191,106,.7)}.tg.on.no{box-shadow:0 6px 20px -6px rgba(229,72,77,.7)}
-.msg{position:fixed;left:50%;top:14px;z-index:99;transform:translate(-50%,-14px);max-width:90vw;text-align:center;background:#111;border:2px solid #ffc24a;border-radius:16px;padding:14px 22px;font-size:16px;font-weight:800;box-shadow:0 14px 40px rgba(0,0,0,.7);opacity:0;transition:.22s;pointer-events:none}.msg.show{opacity:1;transform:translate(-50%,0)}.msg.ok{border-color:#1fbf6a;color:#7dffb2}.msg.bad{border-color:#e5484d;color:#ff9a9a}
+.msg{position:fixed;left:50%;top:14px;z-index:99;transform:translate(-50%,-14px);max-width:90vw;text-align:center;background:#111;border:2px solid #5ef2ff;border-radius:16px;padding:14px 22px;font-size:16px;font-weight:800;box-shadow:0 14px 40px rgba(0,0,0,.7);opacity:0;transition:.22s;pointer-events:none}.msg.show{opacity:1;transform:translate(-50%,0)}.msg.ok{border-color:#1fbf6a;color:#7dffb2}.msg.bad{border-color:#e5484d;color:#ff9a9a}
 .nm{position:relative}.st{position:absolute;right:0;top:2px;font-style:normal;font-size:13.5px;font-weight:800}
 @keyframes fl{0%{background:var(--fc)}100%{background:transparent}}.sw.fy{--fc:rgba(31,191,106,.28);animation:fl .9s ease-out}.sw.fn{--fc:rgba(229,72,77,.3);animation:fl .9s ease-out}
 button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!important;border-color:#1fbf6a!important;color:#03170c!important}
 .dd{position:relative}.dd-btn{width:100%;display:flex;align-items:center;gap:12px;min-height:60px;padding:6px 12px;border-radius:14px;background:#000;color:#fff;border:1px solid rgba(255,255,255,.25);font-weight:700;text-align:left}
 .dd-ph{flex:0 0 46px;width:46px;height:46px;border-radius:12px;background:#1a1510;overflow:hidden;display:block}.dd-ph img{width:100%;height:100%;object-fit:cover;display:block}
-.dd-tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px}.dd-ar{color:#ffc24a}
-.dd-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;background:#0e0b08;border:1px solid rgba(255,194,74,.5);border-radius:16px;padding:10px;box-shadow:0 20px 50px rgba(0,0,0,.7)}.dd.open .dd-pop{display:block}
+.dd-tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px}.dd-ar{color:#5ef2ff}
+.dd-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;background:#0e0b08;border:1px solid rgba(94,242,255,.5);border-radius:16px;padding:10px;box-shadow:0 20px 50px rgba(0,0,0,.7)}.dd.open .dd-pop{display:block}
 .dd-list{max-height:52vh;overflow-y:auto;margin-top:8px;-webkit-overflow-scrolling:touch}
-.dd-it{width:100%;display:flex;align-items:center;gap:12px;padding:8px;margin:0;border:0;border-radius:12px;background:transparent;color:#fff;text-align:left;font-weight:400}.dd-it:active,.dd-it:hover{background:rgba(255,194,74,.14)}
-.dd-nm{min-width:0}.dd-nm b{display:block;font-size:15.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis}.dd-nm small{color:#a99f86}
+.dd-it{width:100%;display:flex;align-items:center;gap:12px;padding:8px;margin:0;border:0;border-radius:12px;background:transparent;color:#fff;text-align:left;font-weight:400}.dd-it:active,.dd-it:hover{background:rgba(94,242,255,.14)}
+.dd-nm{min-width:0}.dd-nm b{display:block;font-size:15.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis}.dd-nm small{color:#8b94a8}
 .chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:20px;height:20px}
 </style></head><body><div class="wrap">
 <h1>Live menu controls</h1><p class="sub">Changes show on the customer menu within a few seconds.</p>
@@ -1029,7 +1128,7 @@ button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!import
 <input type="hidden" id="spT" value="{{ sp.title }}"><input type="hidden" id="spI" value="{{ sp.image or '' }}">
 <label>Short details (optional)</label><input type="text" id="spD" maxlength="200" value="{{ sp.details }}" placeholder="e.g. Serves 3, with salad and drink">
 <label>Price (optional)</label><input type="text" id="spP" maxlength="30" value="{{ sp.price }}" placeholder="e.g. KSh 2,500">
-<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA" style="margin:0;color:#f3ead6">Show it on the menu</label></div>
+<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA" style="margin:0;color:#eaf2ff">Show it on the menu</label></div>
 <div class="row"><button id="spSave" type="button">Save special</button><button id="spOff" type="button" class="ghost">Remove banner</button></div></div>
 
 <div class="card"><h2>Available or not</h2><p class="sub" style="margin-top:0">Tap <b>Not available</b> when a dish is finished. It shows greyed out on the menu. Tap <b>Available</b> to bring it back.</p>
@@ -1038,12 +1137,12 @@ button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!import
 <div class="cats"><button type="button" class="cat on" data-c="">All dishes</button>{% for c in dishes|map(attribute='category')|unique|list %}<button type="button" class="cat" data-c="{{ c|lower }}">{{ c }}</button>{% endfor %}</div></div>
 <div id="list">{% for d in dishes %}<div class="sw{% if d.sold_out %} isoff{% endif %}" data-c="{{ d.category|lower }}" data-n="{{ (d.name ~ ' ' ~ d.category)|lower }}" data-off="{{ 1 if d.sold_out else 0 }}"><div class="nm"><b>{{ d.name }}</b><small>{{ d.category }}</small><em class="st"></em></div><div class="pair"><button type="button" class="tg yes{% if not d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="0">Available</button><button type="button" class="tg no{% if d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="1">Not available</button></div></div>{% endfor %}</div>
 <div class="row"><button type="button" id="allOn" class="ghost" style="width:100%;min-height:48px">Make every dish available again</button></div></div></div>
-<p class="sub"><a href="/manage_menu" style="color:#ffc24a">Edit menu</a>{% if owner %} · <a href="/debasa-admin/analytics" style="color:#ffc24a">Analytics</a>{% endif %}</p>
+<p class="sub"><a href="/manage_menu" style="color:#5ef2ff">Edit menu</a>{% if owner %} · <a href="/debasa-admin/analytics" style="color:#5ef2ff">Analytics</a>{% endif %} · <a href="{{ '/debasa-admin/report' if owner else '/admin/report' }}" style="color:#5ef2ff">Report</a></p>
 </div><div class="msg" id="msg"></div>
 <script>
 var CSRF={{ csrf_token()|tojson }};
 function say(t,ok){var m=document.getElementById("msg");m.textContent=t;m.className="msg show "+(ok===false?"bad":"ok");clearTimeout(say.t);say.t=setTimeout(function(){m.classList.remove("show")},2400)}
-function st(r,t,c){var e=r.querySelector(".st");e.textContent=t;e.style.color=c;clearTimeout(e._t);if(c!=="#ffc24a")e._t=setTimeout(function(){e.textContent=""},2200)}
+function st(r,t,c){var e=r.querySelector(".st");e.textContent=t;e.style.color=c;clearTimeout(e._t);if(c!=="#5ef2ff")e._t=setTimeout(function(){e.textContent=""},2200)}
 function flash(r,c){r.classList.remove("fy","fn");void r.offsetWidth;r.classList.add(c)}
 function btnBusy(b,txt,fn){var o=b.textContent;b.textContent=txt;b.classList.add("busy");return function(ok,after){b.classList.remove("busy");b.textContent=ok?"\u2713 "+after:o;if(ok){b.classList.add("done");setTimeout(function(){b.classList.remove("done");b.textContent=o},1600)}}}
 function post(url,body){return fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(body)}).then(function(r){return r.json()})}
@@ -1065,7 +1164,7 @@ function apply(){var v=q.value.toLowerCase();document.querySelectorAll("#list .s
 function setRow(r,off){r.dataset.off=off?"1":"0";r.classList.toggle("isoff",off);r.querySelector(".yes").classList.toggle("on",!off);r.querySelector(".no").classList.toggle("on",off);count();apply()}
 document.getElementById("list").addEventListener("click",function(e){var b=e.target.closest(".tg");if(!b)return;var r=b.closest(".sw"),off=b.dataset.v==="1";
  if((r.dataset.off==="1")===off)return;
- setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);st(r,"Saving...","#ffc24a");
+ setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);st(r,"Saving...","#5ef2ff");
  var body={id:+b.dataset.id,sold_out:off};
  post("/debasa-admin/live/soldout",body).catch(function(){return post("/debasa-admin/live/soldout",body)}).then(function(j){if(!j.ok){setRow(r,!off);st(r,"\u2715 Not saved","#ff9a9a");flash(r,"fn");say("Could not save, try again",false);return}st(r,"\u2713 Saved","#7dffb2");flash(r,off?"fn":"fy");say(off?"\u2713 Marked NOT available":"\u2713 Available again",true)}).catch(function(){setRow(r,!off);st(r,"\u2715 Not saved","#ff9a9a");flash(r,"fn");say("No connection",false)})});
 q.oninput=apply;
@@ -1082,7 +1181,7 @@ count();
 def debasa_live():
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor(dictionary=True)
         cur.execute("SELECT title, details, price, active, image FROM menu_special WHERE id = 1")
         sp = cur.fetchone() or {"title": "", "details": "", "price": "", "active": 0, "image": ""}
@@ -1118,7 +1217,7 @@ def debasa_live_special():
     active = 1 if data.get("active") and title else 0
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         cur.execute("UPDATE menu_special SET title=%s, details=%s, price=%s, active=%s, image=%s WHERE id = 1",
                     (title, details, price, active, image))
@@ -1145,7 +1244,7 @@ def debasa_live_soldout():
         return jsonify(ok=False), 400
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         cur.execute("UPDATE menu SET sold_out = %s WHERE id = %s", (1 if data.get("sold_out") else 0, dish_id))
         conn.commit()
@@ -1166,7 +1265,7 @@ def debasa_live_soldout():
 def debasa_live_soldout_all():
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         cur.execute("UPDATE menu SET sold_out = 0 WHERE restaurant_id = 1")
         conn.commit()
@@ -1243,19 +1342,19 @@ _WAITER_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><m
 <title>Waiter calls</title>
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#000;color:#f3ead6;font:16px/1.4 system-ui,Segoe UI,Roboto,sans-serif;padding:16px;min-height:100vh}
+body{margin:0;background:#000;color:#eaf2ff;font:16px/1.4 system-ui,Segoe UI,Roboto,sans-serif;padding:16px;min-height:100vh}
 .top{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:16px}
-h1{margin:0;font-size:22px;color:#ffc24a}
+h1{margin:0;font-size:22px;color:#5ef2ff}
 button{font:inherit;font-weight:800;border-radius:999px;cursor:pointer}
 .snd{padding:9px 14px;border:1px solid #4dff9d;background:transparent;color:#4dff9d}.snd.on{background:#4dff9d;color:#06210f}
-.empty{margin-top:22vh;text-align:center;color:#8f8670;font-size:18px}
+.empty{margin-top:22vh;text-align:center;color:#6b7388;font-size:18px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
-.c{border:2px solid #ff7ad9;border-radius:20px;padding:18px;text-align:center;background:rgba(255,122,217,.1);box-shadow:0 0 26px -6px #ff7ad9;animation:pulse 1.4s ease-in-out infinite}
+.c{border:2px solid #ff5fd2;border-radius:20px;padding:18px;text-align:center;background:rgba(255,122,217,.1);box-shadow:0 0 26px -6px #ff5fd2;animation:pulse 1.4s ease-in-out infinite}
 .c.old{border-color:#ff5252;background:rgba(255,82,82,.14);box-shadow:0 0 26px -4px #ff5252}
 @keyframes pulse{50%{transform:scale(1.025)}}
-.t{font-size:44px;font-weight:900;color:#fff;line-height:1.1}.s{margin:6px 0 14px;color:#d8cdb5;font-size:15px}
-.c button{width:100%;padding:12px;border:0;background:#ffc24a;color:#2a1202;font-size:16px}
-.st{position:fixed;left:0;right:0;bottom:0;padding:8px;text-align:center;font-size:12.5px;color:#8f8670;background:#000}
+.t{font-size:44px;font-weight:900;color:#fff;line-height:1.1}.s{margin:6px 0 14px;color:#b4bdd2;font-size:15px}
+.c button{width:100%;padding:12px;border:0;background:#5ef2ff;color:#03121c;font-size:16px}
+.st{position:fixed;left:0;right:0;bottom:0;padding:8px;text-align:center;font-size:12.5px;color:#6b7388;background:#000}
 </style></head><body>
 <div class="top"><h1>🔔 Waiter calls</h1><button class="snd" id="snd" type="button">Turn sound on</button></div>
 <div id="list"></div><div class="st" id="st">Connecting...</div>
@@ -1329,7 +1428,7 @@ def _initial_logo(name):
            '<stop offset="1" stop-color="#ff7a1a"/></radialGradient></defs>'
            '<rect width="200" height="200" fill="url(#g)"/>'
            '<text x="100" y="138" font-size="110" font-weight="800" text-anchor="middle" '
-           'font-family="Arial,sans-serif" fill="#2a1202">%s</text></svg>') % _esc(letter)
+           'font-family="Arial,sans-serif" fill="#03121c">%s</text></svg>') % _esc(letter)
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
@@ -1447,20 +1546,20 @@ def tenant_menu(slug):
 
 _REST_STYLE = r"""<style>
 :root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#050403;color:#f3ead6;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 70px}
-.wrap{max-width:720px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#ffc24a}h2{font-size:16px;margin:0 0 10px}
-.sub{color:#a99f86;margin:0 0 16px;font-size:13.5px}a{color:#ffc24a}
-.card{border:1px solid rgba(255,194,74,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
-label{display:block;font-size:12.5px;color:#a99f86;margin:10px 0 4px}
+body{margin:0;background:#020204;color:#eaf2ff;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 70px}
+.wrap{max-width:720px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#5ef2ff}h2{font-size:16px;margin:0 0 10px}
+.sub{color:#8b94a8;margin:0 0 16px;font-size:13.5px}a{color:#5ef2ff}
+.card{border:1px solid rgba(94,242,255,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
+label{display:block;font-size:12.5px;color:#8b94a8;margin:10px 0 4px}
 input[type=text],input[type=number],textarea{width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;color:#fff;font:inherit}
 textarea{min-height:70px}.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-button{padding:11px 16px;border-radius:999px;border:1px solid #ffc24a;background:#ffc24a;color:#2a1202;font:inherit;font-weight:800;cursor:pointer}
-button.ghost{background:transparent;color:#ffc24a}button.red{background:transparent;color:#ff9a9a;border-color:#ff9a9a}
+button{padding:11px 16px;border-radius:999px;border:1px solid #5ef2ff;background:#5ef2ff;color:#03121c;font:inherit;font-weight:800;cursor:pointer}
+button.ghost{background:transparent;color:#5ef2ff}button.red{background:transparent;color:#ff9a9a;border-color:#ff9a9a}
 .g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:520px){.g2{grid-template-columns:1fr}}
 .r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.07)}.r:last-child{border:0}
-.r small{color:#a99f86;display:block}.pill{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid #4dff9d;color:#4dff9d}.pill.off{border-color:#ff9a9a;color:#ff9a9a}
+.r small{color:#8b94a8;display:block}.pill{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid #4dff9d;color:#4dff9d}.pill.off{border-color:#ff9a9a;color:#ff9a9a}
 details{border-bottom:1px solid rgba(255,255,255,.07);padding:8px 0}summary{cursor:pointer;display:flex;justify-content:space-between;gap:10px;font-weight:700;list-style:none}
-.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#111;border:1px solid #ffc24a;border-radius:999px;padding:10px 18px;opacity:0;transition:.25s;pointer-events:none;z-index:9}.msg.show{opacity:1}
+.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#111;border:1px solid #5ef2ff;border-radius:999px;padding:10px 18px;opacity:0;transition:.25s;pointer-events:none;z-index:9}.msg.show{opacity:1}
 .chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:20px;height:20px}
 .qrs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:12px}.qr{background:#fff;color:#000;border-radius:12px;padding:10px;text-align:center;font-weight:800}.qr img{width:100%;height:auto}
 code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all}
@@ -1593,7 +1692,7 @@ def debasa_restaurants_api():
     action = str(d.get("action") or "")
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         if action == "create":
             name = _clean_name(d.get("name"))
@@ -1686,7 +1785,7 @@ def debasa_restaurants_api():
 def debasa_ratings():
     conn = None
     try:
-        conn = db_pool.get_connection()
+        conn = get_pool_conn()
         cur = conn.cursor()
         cur.execute("SELECT stars, COUNT(*) FROM menu_ratings GROUP BY stars")
         counts = {int(k): int(v) for k, v in cur.fetchall()}
@@ -1766,6 +1865,19 @@ def admin():
     return page
 
 
+
+def record_payment(cursor, subscription_id, amount, note):
+    """Save one payment line (shows in the income chart). Never blocks a renewal."""
+    try:
+        ref = "AUTO-%s-%s" % (subscription_id, int(time.time() * 1000))
+        cursor.execute(
+            """INSERT INTO debasa_subscription_payments
+               (subscription_id, amount, payment_date, payment_reference, confirmed_by, notes)
+               VALUES (%s, %s, %s, %s, 'admin', %s)""",
+            (subscription_id, amount, date.today(), ref, note))
+    except Exception:
+        app.logger.exception("PAYMENT RECORD FAILED")
+
 @app.route("/debasa-admin/subscriptions")
 @debasa_admin_required
 def debasa_subscription():
@@ -1842,8 +1954,46 @@ def debasa_subscription():
         if cursor is not None:
             cursor.close()
 
+    income = []
+    collected_month = 0
+    collected_total = 0
+    try:
+        icur = get_db().cursor(dictionary=True)
+        icur.execute("""
+            SELECT DATE_FORMAT(payment_date, '%Y-%m') AS ym, SUM(amount) AS total
+            FROM debasa_subscription_payments
+            GROUP BY ym ORDER BY ym
+        """)
+        by_month = {r["ym"]: float(r["total"] or 0) for r in icur.fetchall()}
+        icur.close()
+        y, mth = today.year, today.month
+        keys = []
+        for _ in range(6):
+            keys.append((y, mth))
+            mth -= 1
+            if mth == 0:
+                y, mth = y - 1, 12
+        for (yy, mm) in reversed(keys):
+            k = "%04d-%02d" % (yy, mm)
+            income.append({"label": calendar.month_abbr[mm], "amount": by_month.get(k, 0.0)})
+        collected_month = by_month.get("%04d-%02d" % (today.year, today.month), 0.0)
+        collected_total = sum(by_month.values())
+    except Exception:
+        app.logger.exception("INCOME QUERY FAILED")
+
     menu_enabled = True
     restaurant_name = "Magic Mandi and Grill Hotel"
+    auto_off = ""
+    forced_on = ""
+    main_sub_id = None
+    tenants = []
+    try:
+        tcur = get_db().cursor(dictionary=True)
+        tcur.execute("SELECT id, slug, name, enabled FROM restaurants WHERE id > 1 ORDER BY id")
+        tenants = tcur.fetchall()
+        tcur.close()
+    except Exception:
+        app.logger.exception("TENANT LIST FAILED")
 
     try:
         settings_cursor = get_db().cursor(dictionary=True)
@@ -1862,6 +2012,19 @@ def debasa_subscription():
     except Exception:
         app.logger.exception("Unable to load restaurant menu status")
 
+    try:
+        SETTINGS_CACHE["data"] = None
+        eff = get_menu_settings()
+        if eff:
+            main_sub_id = eff.get("sub_id")
+            if eff.get("menu_enabled_manual") and not eff.get("menu_enabled"):
+                auto_off = eff.get("auto_off_reason") or "Subscription is not active"
+                menu_enabled = False
+            if eff.get("forced_on"):
+                forced_on = eff.get("auto_reason_text") or "Subscription is not active"
+    except Exception:
+        app.logger.exception("AUTO-OFF STATUS FAILED")
+
     return render_template(
         "subscription.html",
         subscriptions=subscriptions,
@@ -1870,8 +2033,56 @@ def debasa_subscription():
         renewals_due=renewals_due,
         database_error=database_error,
         menu_enabled=menu_enabled,
-        restaurant_name=restaurant_name
+        restaurant_name=restaurant_name,
+        auto_off=auto_off,
+        forced_on=forced_on,
+        tenants=tenants,
+        main_sub_id=main_sub_id,
+        income=income,
+        collected_month=collected_month,
+        collected_total=collected_total
     )
+
+
+@app.route("/debasa-admin/restaurants/<int:rid>/toggle", methods=["POST"])
+@debasa_admin_required
+def toggle_restaurant_menu(rid):
+    if rid <= 1:
+        return redirect(url_for("debasa_subscription"))
+    database = get_db()
+    cursor = database.cursor()
+    try:
+        cursor.execute("UPDATE restaurants SET enabled = 1 - enabled WHERE id = %s", (rid,))
+        database.commit()
+        invalidate_caches()
+    except Exception:
+        database.rollback()
+        app.logger.exception("TENANT TOGGLE FAILED")
+        return "Unable to update menu status.", 500
+    finally:
+        cursor.close()
+    return redirect(url_for("debasa_subscription"))
+
+
+@app.route("/debasa-admin/subscriptions/<int:subscription_id>/main", methods=["POST"])
+@debasa_admin_required
+def set_main_subscription(subscription_id):
+    database = get_db()
+    cursor = database.cursor()
+    try:
+        cursor.execute("SELECT id FROM debasa_subscription WHERE id = %s", (subscription_id,))
+        if not cursor.fetchone():
+            return "Subscription not found.", 404
+        cursor.execute("UPDATE debasa_qr_settings SET main_subscription_id = %s WHERE id = 1", (subscription_id,))
+        database.commit()
+        invalidate_caches()
+    except Exception:
+        database.rollback()
+        app.logger.exception("SET MAIN SUBSCRIPTION FAILED")
+        return "Unable to save.", 500
+    finally:
+        cursor.close()
+    return redirect(url_for("debasa_subscription"))
 
 
 @app.route("/debasa-admin/menu-control", methods=["POST"])
@@ -1881,24 +2092,20 @@ def toggle_debasa_menu():
     cursor = database.cursor()
 
     try:
-        cursor.execute("""
-            SELECT menu_enabled
-            FROM debasa_qr_settings
-            WHERE id = 1
-        """)
-
-        settings = cursor.fetchone()
-
-        if settings is None:
+        SETTINGS_CACHE["data"] = None
+        eff = get_menu_settings()
+        if not eff:
             return "Restaurant settings not found.", 404
 
-        new_status = not bool(settings[0])
-
-        cursor.execute("""
-            UPDATE debasa_qr_settings
-            SET menu_enabled = %s
-            WHERE id = 1
-        """, (new_status,))
+        if eff["menu_enabled"]:
+            # switch OFF by hand
+            cursor.execute("UPDATE debasa_qr_settings SET menu_enabled = 0, menu_override = 0 WHERE id = 1")
+        else:
+            # switch ON by hand; if the subscription has run out, this keeps it on anyway
+            # until the next renewal
+            override = 0 if eff.get("sub_allowed", True) else 1
+            cursor.execute("UPDATE debasa_qr_settings SET menu_enabled = 1, menu_override = %s WHERE id = 1",
+                           (override,))
 
         database.commit()
         invalidate_caches()
@@ -1942,7 +2149,18 @@ def activate_debasa_subscription(subscription_id):
                 "Refresh the dashboard and try again."
             ), 400
 
+        try:
+            cursor.execute("SELECT monthly_fee, start_date, expiry_date FROM debasa_subscription WHERE id = %s", (subscription_id,))
+            r = cursor.fetchone()
+            if r:
+                months = max(1, round((r[2] - r[1]).days / 30.0))
+                record_payment(cursor, subscription_id, r[0] * months, "Activated (%d month%s)" % (months, "" if months == 1 else "s"))
+        except Exception:
+            app.logger.exception("ACTIVATE PAYMENT LOOKUP FAILED")
+
+        cursor.execute("UPDATE debasa_qr_settings SET menu_override = 0 WHERE id = 1")
         database.commit()
+        invalidate_caches()
 
     except Exception:
         database.rollback()
@@ -2018,7 +2236,17 @@ def renew_debasa_subscription(subscription_id):
                     (new_expiry, subscription_id)
                 )
 
+                try:
+                    cursor.execute("SELECT monthly_fee FROM debasa_subscription WHERE id = %s", (subscription_id,))
+                    fr = cursor.fetchone()
+                    if fr:
+                        record_payment(cursor, subscription_id, fr["monthly_fee"] * months, "Renewed %d month%s" % (months, "" if months == 1 else "s"))
+                except Exception:
+                    app.logger.exception("RENEW PAYMENT LOOKUP FAILED")
+
+                cursor.execute("UPDATE debasa_qr_settings SET menu_override = 0 WHERE id = 1")
                 database.commit()
+                invalidate_caches()
 
                 return redirect(url_for("debasa_subscription"))
 
@@ -2103,6 +2331,7 @@ def create_debasa_subscription():
                 )
 
                 database.commit()
+                invalidate_caches()
 
             except Exception:
                 database.rollback()
@@ -2208,7 +2437,9 @@ def edit_debasa_subscription(subscription_id):
                     )
                 )
 
+                cursor.execute("UPDATE debasa_qr_settings SET menu_override = 0 WHERE id = 1")
                 database.commit()
+                invalidate_caches()
                 return redirect(url_for("debasa_subscription"))
 
         return render_template(
@@ -2255,11 +2486,12 @@ def delete_debasa_subscription(subscription_id):
         )
 
         database.commit()
+        invalidate_caches()
 
     except Exception:
         database.rollback()
         app.logger.exception("Subscription deletion failed")
-        return "Unable to delete this subscription.", 500
+        return "Unable to delete this subscription. It has payment records, so it is kept for your accounts.", 500
 
     finally:
         cursor.close()
@@ -2267,16 +2499,48 @@ def delete_debasa_subscription(subscription_id):
     return redirect(url_for("debasa_subscription"))
 
 
+def _tbl_sql(alias, col):
+    """SQL for table_no that fills in a missing table from the same phone's last scan
+    (within 12 hours before it), so a rating or AR/AI use from a scanned table never says 'No table'."""
+    return ("COALESCE(NULLIF({a}.table_no, ''), (SELECT s.table_no FROM menu_scans s "
+            "WHERE s.visitor_id = {a}.visitor_id AND s.table_no IS NOT NULL AND s.table_no <> '' "
+            "AND s.scanned_at <= {a}.{c} AND s.scanned_at >= DATE_SUB({a}.{c}, INTERVAL 12 HOUR) "
+            "ORDER BY s.scanned_at DESC LIMIT 1)) AS table_no").format(a=alias, c=col)
+
+
+def _last_table(cur, vid, when):
+    """The table this phone last scanned in the 12 hours before `when` (or None)."""
+    try:
+        flush_scans()
+        cur.execute("SELECT table_no FROM menu_scans WHERE visitor_id = %s AND table_no IS NOT NULL "
+                    "AND table_no <> '' AND scanned_at <= %s AND scanned_at >= %s "
+                    "ORDER BY scanned_at DESC LIMIT 1", (vid, when, when - timedelta(hours=12)))
+        row = cur.fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
 ANALYTICS_RANGES = {
     "today": "Today", "yesterday": "Yesterday", "7": "Last 7 days",
-    "30": "Last 30 days", "month": "This month", "all": "All time",
+    "30": "Last 30 days", "90": "Last 90 days", "month": "This month", "all": "All time",
+    "custom": "Custom dates",
 }
 
 
-def analytics_data(range_key="30", table_f=None, guest_f=None):
+def analytics_data(range_key="30", table_f=None, guest_f=None, date_from=None, date_to=None):
     """Everything the analytics page shows, computed from the menu_scans table."""
     if range_key not in ANALYTICS_RANGES:
         range_key = "30"
+    cust_from = cust_to = None
+    if range_key == "custom":
+        try:
+            cust_from = datetime.strptime(str(date_from or ""), "%Y-%m-%d")
+            cust_to = datetime.strptime(str(date_to or ""), "%Y-%m-%d")
+            if cust_to < cust_from:
+                cust_from, cust_to = cust_to, cust_from
+        except ValueError:
+            range_key, cust_from, cust_to = "30", None, None
     flush_scans()                       # include scans still waiting in memory
     refresh_guest_numbers()
 
@@ -2302,6 +2566,10 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
         r_from, r_to = month0, far_future
     elif range_key == "all":
         r_from, r_to = datetime(2000, 1, 1), far_future
+    elif range_key == "90":
+        r_from, r_to = d0 - timedelta(days=89), far_future
+    elif range_key == "custom":
+        r_from, r_to = cust_from, cust_to + timedelta(days=1)
     else:
         r_from, r_to = last30, far_future
 
@@ -2356,14 +2624,25 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
                 "visitors": [num(by_key.get(x, {}).get("u")) for x in keys],
             }
 
-        day_keys = [(last30 + timedelta(days=i)).date() for i in range(30)]
+        # the daily chart follows the chosen period (at most 120 days, ending today)
+        if range_key in ("today", "yesterday"):
+            chart_from, chart_to = last30, d0
+        elif range_key == "all":
+            chart_from, chart_to = d0 - timedelta(days=89), d0
+        else:
+            chart_from = max(r_from, d0 - timedelta(days=119))
+            chart_to = min(r_to - timedelta(days=1), d0)
+        if chart_to < chart_from:
+            chart_from = chart_to
+        n_days = (chart_to.date() - chart_from.date()).days + 1
+        day_keys = [(chart_from + timedelta(days=i)).date() for i in range(n_days)]
         day_rows = many(
             """
             SELECT DATE(scanned_at) AS k, COUNT(*) AS s,
                    COUNT(DISTINCT visitor_id) AS u
-            FROM menu_scans WHERE scanned_at >= %s
+            FROM menu_scans WHERE scanned_at >= %s AND scanned_at < %s
             GROUP BY DATE(scanned_at)
-            """, (last30,))
+            """, (chart_from, chart_to + timedelta(days=1)))
         days = series(day_rows, day_keys, [d.strftime("%d %b") for d in day_keys])
 
         week_keys = [(week0 + timedelta(weeks=i - 11)).date() for i in range(12)]
@@ -2445,6 +2724,12 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
         best = one(
             "SELECT DATE(scanned_at) AS d, COUNT(*) AS c FROM menu_scans "
             "GROUP BY DATE(scanned_at) ORDER BY c DESC LIMIT 1")
+        period = one(
+            "SELECT COUNT(*) AS c, COUNT(DISTINCT visitor_id) AS u, SUM(is_new = 0) AS back, "
+            "MIN(scanned_at) AS mn FROM menu_scans WHERE scanned_at >= %s AND scanned_at < %s", (r_from, r_to))
+        p_start = (period.get("mn") or r_from) if range_key == "all" else r_from
+        p_end = min(r_to - timedelta(days=1), d0) if r_to < far_future else d0
+        period_days = max(1, (p_end.date() - p_start.date()).days + 1)
 
         extra, extra_p = "", []
         if table_f:
@@ -2483,24 +2768,24 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
                           "WHERE rated_at >= %s AND rated_at < %s GROUP BY stars", (r_from, r_to)):
                 rating_counts[int(r["stars"])] = int(r["c"])
             rating_rows = many(
-                "SELECT id, rated_at, stars, comment, table_no, visitor_id FROM menu_ratings "
-                "WHERE rated_at >= %s AND rated_at < %s ORDER BY id DESC LIMIT 60", (r_from, r_to))
+                "SELECT r.id, r.rated_at, r.stars, r.comment, r.visitor_id, " + _tbl_sql("r", "rated_at") +
+                " FROM menu_ratings r WHERE r.rated_at >= %s AND r.rated_at < %s ORDER BY r.id DESC LIMIT 300", (r_from, r_to))
             ar_sum = one(
                 "SELECT COUNT(*) AS total, COUNT(DISTINCT visitor_id) AS guests, "
                 "SUM(event_at >= %s) AS today FROM menu_events "
                 "WHERE kind = 'ar_open' AND event_at >= %s AND event_at < %s", (d0, r_from, r_to))
             ar_rows = many(
-                "SELECT id, event_at, table_no, visitor_id FROM menu_events "
-                "WHERE kind = 'ar_open' AND event_at >= %s AND event_at < %s "
-                "ORDER BY id DESC LIMIT 60", (r_from, r_to))
+                "SELECT e.id, e.event_at, e.visitor_id, " + _tbl_sql("e", "event_at") +
+                " FROM menu_events e WHERE e.kind = 'ar_open' AND e.event_at >= %s AND e.event_at < %s "
+                "ORDER BY e.id DESC LIMIT 300", (r_from, r_to))
             ai_sum = one(
                 "SELECT COUNT(*) AS total, COUNT(DISTINCT visitor_id) AS guests, "
                 "SUM(event_at >= %s) AS today FROM menu_events "
                 "WHERE kind = 'ai_use' AND event_at >= %s AND event_at < %s", (d0, r_from, r_to))
             ai_rows = many(
-                "SELECT id, event_at, table_no, visitor_id FROM menu_events "
-                "WHERE kind = 'ai_use' AND event_at >= %s AND event_at < %s "
-                "ORDER BY id DESC LIMIT 60", (r_from, r_to))
+                "SELECT e.id, e.event_at, e.visitor_id, " + _tbl_sql("e", "event_at") +
+                " FROM menu_events e WHERE e.kind = 'ai_use' AND e.event_at >= %s AND e.event_at < %s "
+                "ORDER BY e.id DESC LIMIT 300", (r_from, r_to))
             ids = list({r["visitor_id"] for r in rating_rows} | {r["visitor_id"] for r in ar_rows} | {r["visitor_id"] for r in ai_rows})
             if ids:
                 for r in many(
@@ -2617,7 +2902,10 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
         "filter_guest": guest_name(guest_f) if guest_f else None,
         "filter_guest_id": guest_f,
         "range": range_key,
-        "range_label": ANALYTICS_RANGES[range_key],
+        "range_label": (ANALYTICS_RANGES[range_key] if range_key != "custom"
+                        else cust_from.strftime("%d %b %Y") + " to " + cust_to.strftime("%d %b %Y")),
+        "range_from": cust_from.strftime("%Y-%m-%d") if cust_from else "",
+        "range_to": cust_to.strftime("%Y-%m-%d") if cust_to else "",
         "ranges": ANALYTICS_RANGES,
         "kpi": {
             "total": total,
@@ -2633,7 +2921,11 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
             "visitors_week": visitors_week,
             "visitors_month": visitors_month,
             "returning_pct": round(100 * num(k.get("returning_scans")) / total) if total else 0,
-            "avg_per_day": round(last30_total / 30, 1),
+            "avg_per_day": round(num(period.get("c")) / period_days, 1),
+            "period_scans": num(period.get("c")),
+            "period_visitors": num(period.get("u")),
+            "period_returning_pct": round(100 * num(period.get("back")) / num(period.get("c"))) if num(period.get("c")) else 0,
+            "period_days": period_days,
             "peak_hour": peak_hour or "-",
             "best_day": (
                 f"{best['d'].strftime('%d %b %Y')} ({num(best['c'])})"
@@ -2652,6 +2944,143 @@ def analytics_data(range_key="30", table_f=None, guest_f=None):
     }
 
 
+# ---------------------------------------------------------------------------
+# Report for the restaurant: scans, guests, ratings, AR and Ask AI for a chosen period.
+# Opens as a clean page that prints / saves as PDF, with a ready WhatsApp message.
+# Both the owner and the hotel staff can open it.
+# ---------------------------------------------------------------------------
+_WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+@app.route("/debasa-admin/report")
+@app.route("/admin/report")
+@staff_required
+def menu_report():
+    try:
+        data = analytics_data(request.args.get("range", "30"), None, None,
+                              request.args.get("from"), request.args.get("to"))
+    except Exception:
+        app.logger.exception("REPORT FAILED")
+        return "Unable to build the report. Check the server logs.", 500
+    restaurant_name = "Magic Mandi and Grill Hotel"
+    try:
+        settings = get_menu_settings()
+        if settings:
+            restaurant_name = settings["restaurant_name"]
+    except Exception:
+        pass
+    k = data["kpi"]
+    fb = data["feedback"]
+    wd = data["weekdays"]
+    best_weekday = _WEEKDAY_NAMES[wd.index(max(wd))] if any(wd) else "-"
+    hours = data["hours"]
+    hmax = max(hours) or 1
+    comments = [r for r in fb["rating"]["recent"] if r["comment"]][:8]
+    top_tables = data["table_stats"][:6]
+    ratings_total = fb["rating"]["total"]
+    lines = [
+        "*%s - menu report*" % restaurant_name,
+        data["range_label"],
+        "",
+        "Menu scans: %s from %s different phones" % (k["period_scans"], k["period_visitors"]),
+        "Guests who came back: %s%%" % k["period_returning_pct"],
+        "Busiest hour: %s | Busiest day: %s" % (k["peak_hour"], best_weekday),
+    ]
+    if ratings_total:
+        lines.append("Rating: %s/5 from %s reviews" % (fb["rating"]["avg"], ratings_total))
+    lines.append("3D/AR dish views: %s | Ask AI used by %s guests" % (fb["ar"]["total"], fb["ai"]["guests"]))
+    if top_tables:
+        lines.append("Busiest tables: " + ", ".join("%s (%s)" % (t["table"], t["scans"]) for t in top_tables[:3]))
+    lines += ["", "Sent by DEBASA QR"]
+    summary = "\n".join(lines)
+    return render_template_string(
+        _REPORT_PAGE, d=data, k=k, fb=fb, name=restaurant_name, best_weekday=best_weekday,
+        hours=hours, hmax=hmax, comments=comments, top_tables=top_tables, summary=summary,
+        ranges=ANALYTICS_RANGES, base=("/admin/report" if request.path.startswith("/admin") else "/debasa-admin/report"),
+        contact=os.getenv("CONTACT_PHONE", "0759971119"),
+    )
+
+
+_REPORT_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ name }} - menu report</title>
+<style>
+:root{--g:#c8962e;--g2:#f3d27a;--ink:#16120a;--mut:#6d6450}
+*{box-sizing:border-box}body{margin:0;background:#ece7db;color:var(--ink);font:15px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif}
+.bar{position:sticky;top:0;z-index:9;background:#0d0a06;color:#fff;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar a,.bar button,.bar select,.bar input{font:inherit;font-size:14px;border-radius:999px;border:1px solid rgba(255,255,255,.3);background:transparent;color:#fff;padding:8px 14px;text-decoration:none;cursor:pointer}
+.bar a.on{background:var(--g2);color:#2a1d02;border-color:var(--g2);font-weight:700}
+.bar .go{background:#25d366;border-color:#25d366;color:#04210f;font-weight:800}.bar .pr{background:var(--g2);border-color:var(--g2);color:#2a1d02;font-weight:800}
+.bar input[type=date]{border-radius:10px;padding:6px 8px;color-scheme:dark}
+.page{max-width:820px;margin:18px auto;background:#fff;padding:36px 34px 28px;box-shadow:0 10px 40px rgba(0,0,0,.18)}
+.head{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;border-bottom:3px solid var(--g);padding-bottom:14px;flex-wrap:wrap}
+.head small{color:var(--mut);letter-spacing:2px;text-transform:uppercase;font-size:11px}
+h1{margin:2px 0 0;font:700 28px/1.1 Georgia,serif}.per{font-weight:700;color:var(--g)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:22px 0}
+.k{border:1px solid #e6dcc3;border-radius:12px;padding:14px;background:#fffdf7}
+.k b{display:block;font:700 30px/1.1 Georgia,serif;color:var(--ink)}.k span{color:var(--mut);font-size:12.5px}
+h2{font:700 18px Georgia,serif;margin:26px 0 10px;padding-left:10px;border-left:4px solid var(--g)}
+.dist div{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px}.dist i{display:block;height:9px;border-radius:5px;background:linear-gradient(90deg,#e8a41c,#f3d27a)}
+.dist .n{min-width:48px;color:var(--mut)}
+.stars{color:#e8a41c;letter-spacing:2px}
+.hrs{display:flex;align-items:flex-end;gap:3px;height:110px;margin-top:6px}.hrs div{flex:1;background:linear-gradient(180deg,#f3d27a,#c8962e);border-radius:3px 3px 0 0;min-height:2px}
+.hl{display:flex;gap:3px;font-size:10px;color:var(--mut)}.hl span{flex:1;text-align:center}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;border-bottom:1px solid #eee3cb;text-align:left}th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:1px}
+.q{border-left:3px solid #f3d27a;background:#fffaf0;padding:8px 12px;margin:8px 0;border-radius:0 8px 8px 0}.q small{color:var(--mut)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.foot{margin-top:28px;border-top:1px solid #e6dcc3;padding-top:12px;color:var(--mut);font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px}
+@media(max-width:640px){.page{margin:0;padding:22px 16px}.grid{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}h1{font-size:23px}}
+@media print{body{background:#fff}.bar{display:none}.page{margin:0;box-shadow:none;max-width:none;padding:0}@page{margin:14mm}}
+</style></head><body>
+<div class="bar">
+{% for key, label in ranges.items() if key != 'custom' %}<a href="{{ base }}?range={{ key }}" class="{{ 'on' if key == d.range else '' }}">{{ label }}</a>{% endfor %}
+<form method="get" action="{{ base }}" style="display:flex;gap:6px;align-items:center;margin:0"><input type="hidden" name="range" value="custom"><input type="date" name="from" value="{{ d.range_from }}" required><span>to</span><input type="date" name="to" value="{{ d.range_to }}" required><button type="submit" class="{{ 'on' if d.range == 'custom' else '' }}">Apply</button></form>
+<span style="flex:1"></span>
+<a class="go" id="wa" href="https://wa.me/?text={{ summary|urlencode }}" target="_blank" rel="noopener">Send on WhatsApp</a>
+<button type="button" id="cp">Copy summary</button>
+<button type="button" class="pr" onclick="window.print()">Print / Save PDF</button>
+</div>
+<div class="page">
+<div class="head"><div><small>Menu performance report</small><h1>{{ name }}</h1></div><div style="text-align:right"><div class="per">{{ d.range_label }}</div><small>Made {{ d.generated }}</small></div></div>
+
+<div class="grid">
+<div class="k"><b>{{ k.period_scans }}</b><span>Menu scans</span></div>
+<div class="k"><b>{{ k.period_visitors }}</b><span>Different phones</span></div>
+<div class="k"><b>{{ k.period_returning_pct }}%</b><span>Scans from returning guests</span></div>
+<div class="k"><b>{{ k.avg_per_day }}</b><span>Average scans per day</span></div>
+<div class="k"><b style="font-size:22px">{{ k.peak_hour }}</b><span>Busiest hour</span></div>
+<div class="k"><b style="font-size:22px">{{ best_weekday }}</b><span>Busiest day of the week</span></div>
+</div>
+
+<h2>Guest ratings</h2>
+{% if fb.rating.total %}
+<div class="two"><div><b style="font:700 44px Georgia,serif">{{ fb.rating.avg }}</b> <span class="stars">{{ '★' * (fb.rating.avg|round|int) }}{{ '☆' * (5 - (fb.rating.avg|round|int)) }}</span><div style="color:var(--mut)">{{ fb.rating.total }} review{{ '' if fb.rating.total == 1 else 's' }}</div></div>
+<div class="dist">{% for i in range(5) %}<div><span class="n">{{ 5 - i }} {{ 'star' if i == 4 else 'stars' }}</span><i style="width:{{ (100 * fb.rating.dist[i] / fb.rating.total)|round|int }}%;min-width:{{ 3 if fb.rating.dist[i] else 0 }}px"></i><span>{{ fb.rating.dist[i] }}</span></div>{% endfor %}</div></div>
+{% if comments %}<div style="margin-top:12px">{% for c in comments %}<div class="q"><span class="stars">{{ '★' * c.stars }}</span> {{ c.comment }}<br><small>{{ c.time }}{% if c.table != '-' %} &middot; Table {{ c.table }}{% endif %}</small></div>{% endfor %}</div>{% endif %}
+{% else %}<p style="color:var(--mut)">No ratings in this period.</p>{% endif %}
+
+<h2>Features guests used</h2>
+<div class="grid" style="margin-top:6px">
+<div class="k"><b>{{ fb.ar.total }}</b><span>3D / AR dish views ({{ fb.ar.guests }} guests)</span></div>
+<div class="k"><b>{{ fb.ai.guests }}</b><span>Guests used Ask AI</span></div>
+<div class="k"><b>{{ d.no_table }}</b><span>Scans without a table</span></div>
+</div>
+
+<h2>When guests scan (by hour)</h2>
+<div class="hrs">{% for v in hours %}<div style="height:{{ (100 * v / hmax)|round|int }}%" title="{{ '%02d' % loop.index0 }}:00 - {{ v }}"></div>{% endfor %}</div>
+<div class="hl">{% for v in hours %}<span>{{ loop.index0 if loop.index0 % 3 == 0 else '' }}</span>{% endfor %}</div>
+
+{% if top_tables %}<h2>Busiest tables</h2>
+<table><tr><th>Table</th><th>Scans</th><th>Guests</th><th>Busiest at</th></tr>
+{% for t in top_tables %}<tr><td>Table {{ t.table }}</td><td>{{ t.scans }}</td><td>{{ t.guests }}</td><td>{{ t.busy }}</td></tr>{% endfor %}</table>{% endif %}
+
+<div class="foot"><span>DEBASA QR &middot; Powered by DEBASA</span><span>{{ contact }}</span></div>
+</div>
+<script>
+var S={{ summary|tojson }};
+document.getElementById("cp").onclick=function(){var b=this;(navigator.clipboard?navigator.clipboard.writeText(S):Promise.reject()).then(function(){b.textContent="Copied";setTimeout(function(){b.textContent="Copy summary"},1500)}).catch(function(){prompt("Copy this message:",S)})};
+</script></body></html>"""
+
+
 @app.route("/debasa-admin/analytics")
 @debasa_admin_required
 def debasa_analytics():
@@ -2659,9 +3088,10 @@ def debasa_analytics():
         tf = request.args.get("table", "").strip()
         gf = request.args.get("guest", "").strip().lower()
         data = analytics_data(
-            request.args.get("range", "30"),
+            request.args.get("range", "all"),
             tf if (tf.isalnum() and len(tf) <= 10) else None,
             gf if re.fullmatch(r"[0-9a-f]{16}", gf) else None,
+            request.args.get("from"), request.args.get("to"),
         )
     except Exception:
         app.logger.exception("ANALYTICS ERROR")
@@ -2688,9 +3118,10 @@ def debasa_analytics_json():
         tf = request.args.get("table", "").strip()
         gf = request.args.get("guest", "").strip().lower()
         data = analytics_data(
-            request.args.get("range", "30"),
+            request.args.get("range", "all"),
             tf if (tf.isalnum() and len(tf) <= 10) else None,
             gf if re.fullmatch(r"[0-9a-f]{16}", gf) else None,
+            request.args.get("from"), request.args.get("to"),
         )
     except Exception:
         app.logger.exception("ANALYTICS JSON ERROR")
@@ -2871,21 +3302,8 @@ def debasa_qr():
 
 
 def restaurant_menu_is_enabled():
-    database = get_db()
-    cursor = database.cursor()
-
-    try:
-        cursor.execute("""
-            SELECT menu_enabled
-            FROM debasa_qr_settings
-            WHERE id = 1
-        """)
-        settings = cursor.fetchone()
-
-        return settings is not None and bool(settings[0])
-
-    finally:
-        cursor.close()
+    settings = get_menu_settings()
+    return settings is not None and bool(settings["menu_enabled"])
 
 
 @app.route("/manage_menu")
@@ -2902,7 +3320,9 @@ def manage_menu():
         """)
         settings = cursor.fetchone()
 
-        if not settings or not settings["menu_enabled"]:
+        effective = get_menu_settings()
+        if (not settings or not settings["menu_enabled"]
+                or not (effective and effective["menu_enabled"])):
             return render_payment_required()
     finally:
         cursor.close()

@@ -366,6 +366,10 @@
         }
 
         /* period pills, notices, stacked table on phones, tools */
+        .range .cust { display: flex; gap: 6px; align-items: center; color: #c9c9d1; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 999px; }
+        .range .cust.on { border-color: var(--gold-2); }
+        .range .cust input[type=date] { background: #000; color: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font: inherit; color-scheme: dark; }
+        .range .cust button { border: 0; border-radius: 999px; padding: 7px 14px; font: inherit; font-weight: 700; cursor: pointer; background: linear-gradient(135deg, var(--gold-1), var(--gold-2) 60%, var(--gold-3)); color: #02060c; }
         .range { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 18px 0 4px; }
         .range a { padding: 9px 15px; border: 1px solid var(--line); border-radius: 999px; color: #c9c9d1; font-size: 12.5px; font-weight: 700; text-decoration: none; }
         .range a.on { color: #02060c; border-color: transparent; background: linear-gradient(135deg, var(--gold-1), var(--gold-2) 60%, var(--gold-3)); }
@@ -1015,11 +1019,19 @@
     {% endif %}
 
     <div class="range" role="tablist" aria-label="Period">
-        {% for key, label in data.ranges.items() %}
+        {% for key, label in data.ranges.items() if key != 'custom' %}
         <a href="{{ url_for('debasa_analytics', range=key) }}" class="{{ 'on' if key == data.range else '' }}">{{ label }}</a>
         {% endfor %}
+        <form method="get" action="{{ url_for('debasa_analytics') }}" class="cust{{ ' on' if data.range == 'custom' else '' }}">
+            <input type="hidden" name="range" value="custom">
+            <input type="date" name="from" value="{{ data.range_from }}" required aria-label="From date">
+            <span>to</span>
+            <input type="date" name="to" value="{{ data.range_to }}" required aria-label="To date">
+            <button type="submit">Apply</button>
+        </form>
         <label class="auto"><input type="checkbox" id="autoRefresh"> Live updates</label>
-        <a class="refresh" href="{{ url_for('debasa_analytics', range=data.range) }}">↻ Refresh</a>
+        <a class="refresh" href="{{ url_for('debasa_analytics', range=data.range, **({'from': data.range_from, 'to': data.range_to} if data.range == 'custom' else {})) }}">↻ Refresh</a>
+        <a class="refresh" href="/debasa-admin/report?range={{ data.range }}{% if data.range == 'custom' %}&from={{ data.range_from }}&to={{ data.range_to }}{% endif %}">📄 Report for the restaurant</a>
     </div>
 
     <!-- ===== KPI cards ===== -->
@@ -1030,7 +1042,7 @@
         <div class="kpi"><div class="label">This month</div><div class="value gold-text" data-count="{{ data.kpi.month }}">0</div><div class="note">{{ data.kpi.visitors_month }} unique phones</div></div>
         <div class="kpi"><div class="label">This year</div><div class="value" data-count="{{ data.kpi.year }}">0</div><div class="note"></div></div>
         <div class="kpi"><div class="label">All time</div><div class="value" data-count="{{ data.kpi.total }}">0</div><div class="note">{{ data.kpi.visitors_all }} unique phones</div></div>
-        <div class="kpi"><div class="label">Average per day</div><div class="value" data-count="{{ data.kpi.avg_per_day }}" data-decimals="1">0</div><div class="note">30-day</div></div>
+        <div class="kpi"><div class="label">Average per day</div><div class="value" data-count="{{ data.kpi.avg_per_day }}" data-decimals="1">0</div><div class="note">{{ data.range_label }}</div></div>
         <div class="kpi"><div class="label">Returning guests</div><div class="value" data-count="{{ data.kpi.returning_pct }}" data-suffix="%">0%</div><div class="note">repeat visitors</div></div>
         <div class="kpi"><div class="label">Busiest hour</div><div class="value small gold-text">{{ data.kpi.peak_hour }}</div><div class="note">{{ data.range_label|lower }}</div></div>
         <div class="kpi"><div class="label">Best day ever</div><div class="value small">{{ data.kpi.best_day }}</div><div class="note">record</div></div>
@@ -1885,7 +1897,7 @@
         var tiles = null, tileMap = {};
         function tileColor(n, max) { var t = max ? n / max : 0; return "hsl(" + Math.round(262 - 118 * t) + ",88%," + Math.round(62 + 4 * t) + "%)"; }
         function natural(a, b) { var x = parseFloat(a), y = parseFloat(b); return (isNaN(x) || isNaN(y)) ? String(a).localeCompare(String(b)) : x - y; }
-        function tileHref(t) { return "?range=" + encodeURIComponent(D.range || "30") + "&table=" + encodeURIComponent(t) + "#latest"; }
+        function tileHref(t) { return "?range=" + encodeURIComponent(D.range || "30") + (D.range === "custom" ? "&from=" + encodeURIComponent(D.range_from) + "&to=" + encodeURIComponent(D.range_to) : "") + "&table=" + encodeURIComponent(t) + "#latest"; }
         function paintTiles() {
             var max = 0; Object.keys(tileMap).forEach(function (k) { max = Math.max(max, tileMap[k].n); });
             Object.keys(tileMap).forEach(function (k) {
@@ -1996,7 +2008,7 @@
             });
         }
         function mkRow(r) {
-            var row = ce("div", "row fresh"), g = "?range=" + encodeURIComponent(D.range || "30") + "&guest=" + encodeURIComponent(r.id) + "#latest";
+            var row = ce("div", "row fresh"), g = "?range=" + encodeURIComponent(D.range || "30") + (D.range === "custom" ? "&from=" + encodeURIComponent(D.range_from) + "&to=" + encodeURIComponent(D.range_to) : "") + "&guest=" + encodeURIComponent(r.id) + "#latest";
             var av = ce("a", "av", r.name.split(" ").pop()); av.href = g;
             var wc = ce("div", "who-col"), who = ce("a", "who", r.name); who.href = g;
             var meta = ce("div", "meta");
@@ -2077,7 +2089,7 @@
 (function () {
     function el(tag, cls, txt) { var e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; }
     function stars(n) { return "★★★★★".slice(0, n) + "☆☆☆☆☆".slice(0, 5 - n); }
-    function link(D, id) { return "?range=" + encodeURIComponent(D.range || "30") + "&guest=" + id + "#latest"; }
+    function link(D, id) { return "?range=" + encodeURIComponent(D.range || "30") + (D.range === "custom" ? "&from=" + encodeURIComponent(D.range_from) + "&to=" + encodeURIComponent(D.range_to) : "") + "&guest=" + id + "#latest"; }
     function rowFor(D, r, kind) {
         var row = el("div", "row"), av = el("a", "av", (r.name || "Guest").split(" ").pop()), mid = el("div", "who-col"), end = el("div", "end");
         av.href = link(D, r.id);

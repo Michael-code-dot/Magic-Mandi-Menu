@@ -13,7 +13,8 @@
     <meta name="theme-color" content="#000000">
 
     <title>Magic Mandi & Grill | Powered by DEBASA QR</title>
-    <script>window.MM_TENANT = {{ "true" if rest else "false" }};</script>
+    <script>window.MM_TENANT = {{ "true" if rest else "false" }};
+    (function () { var t = {{ (table or "")|tojson }}; try { if (t) { sessionStorage.setItem("mm_table", t); } else { t = sessionStorage.getItem("mm_table") || ""; } } catch (e) {} window.MM_TABLE = t; })();</script>
 
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=1.0">
     <link rel="icon" href="{% if rest %}{{ rest.logo_url }}{% else %}{{ url_for('static', filename='images/logo.jpeg') }}?v=11{% endif %}">
@@ -2052,7 +2053,7 @@
         }
 
         function ask(text) {
-            if (!aiLogged && !window.MM_TENANT) { aiLogged = true; try { fetch("/event", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "ai_use", table: {{ (table or "")|tojson }} }) }); } catch (e) {} }
+            if (!aiLogged && !window.MM_TENANT) { aiLogged = true; try { fetch("/event", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "ai_use", table: (window.MM_TABLE || "") }) }); } catch (e) {} }
             clearChips();
             addMsg(text, "me");
             var tp = addMsg("", "bot"); tp.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>';
@@ -2423,7 +2424,7 @@
             world.style.transform = "rotateX(" + (tiltX * 0 + my * 0).toFixed(2) + "deg) rotateY(" + (tiltY * 0 + mx * 0).toFixed(2) + "deg)";
         }
         function logAr() { if (window.MM_TENANT) return;
-            try { fetch("/event", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", keepalive: true, body: JSON.stringify({ kind: "ar_open", table: {{ (table or "")|tojson }} }) }).catch(function () {}); } catch (e) {}
+            try { fetch("/event", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", keepalive: true, body: JSON.stringify({ kind: "ar_open", table: (window.MM_TABLE || "") }) }).catch(function () {}); } catch (e) {}
         }
         function openAir() {
             collect(); if (!all.length) return;
@@ -2825,7 +2826,7 @@
     document.getElementById("rateX").addEventListener("click", closeRate);
     back.addEventListener("click", function (e) { if (e.target === back) closeRate(); });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeRate(); });
-    var WORDS = ["", "Poor", "Fair", "Good", "Very good", "Excellent!"], TABLE = {{ (table or "")|tojson }}, KEY = "mm_rating", picked = 0;
+    var WORDS = ["", "Poor", "Fair", "Good", "Very good", "Excellent!"], TABLE = (window.MM_TABLE || ""), KEY = "mm_rating", picked = 0;
     function paint(n) { stars.forEach(function (b, i) { b.classList.toggle("on", i < n); }); }
     function post(withText) {
         err.hidden = true;
