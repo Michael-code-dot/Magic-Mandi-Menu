@@ -22,7 +22,7 @@ load_dotenv()
 
 from flask import (
     Flask, render_template, request, redirect, g, session, url_for,
-    make_response, Response, jsonify, render_template_string
+    make_response, Response, jsonify, render_template_string, flash
 )
 from flask_wtf import CSRFProtect
 from flask_limiter import Limiter
@@ -287,6 +287,52 @@ def init_db():
     if not cursor.fetchone()[0]:
         cursor.execute("ALTER TABLE menu_special ADD COLUMN image VARCHAR(255) NOT NULL DEFAULT ''")
 
+    def _col(tbl, col, ddl):
+        cursor.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
+                       "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s", (tbl, col))
+        if not cursor.fetchone()[0]:
+            cursor.execute("ALTER TABLE %s ADD COLUMN %s %s" % (tbl, col, ddl))
+    _col("debasa_subscription", "phone", "VARCHAR(20) NOT NULL DEFAULT ''")
+    _col("debasa_subscription", "portal_token", "VARCHAR(40) NOT NULL DEFAULT ''")
+    _col("debasa_qr_settings", "google_review_url", "VARCHAR(500) NOT NULL DEFAULT ''")
+    _col("restaurants", "google_review_url", "VARCHAR(500) NOT NULL DEFAULT ''")
+    _col("debasa_subscription", "restaurant_id", "INT NOT NULL DEFAULT 0")
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tenant_scans (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            restaurant_id INT NOT NULL,
+            scanned_at DATETIME NOT NULL,
+            table_no VARCHAR(10) NULL,
+            visitor_id CHAR(16) NOT NULL,
+            is_new TINYINT(1) NOT NULL DEFAULT 1,
+            INDEX idx_ts_rest (restaurant_id, scanned_at)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tenant_ratings (
+            id BIGINT AUTO_INCREMENT PRIMARY KEY,
+            restaurant_id INT NOT NULL,
+            rated_at DATETIME NOT NULL,
+            visitor_id CHAR(16) NOT NULL,
+            stars TINYINT NOT NULL,
+            comment VARCHAR(300) NULL,
+            table_no VARCHAR(10) NULL,
+            INDEX idx_tr_rest (restaurant_id, rated_at)
+        )
+    ''')
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS signup_requests (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            hotel_name VARCHAR(80) NOT NULL,
+            owner_name VARCHAR(80) NOT NULL,
+            phone VARCHAR(20) NOT NULL,
+            city VARCHAR(60) NOT NULL DEFAULT '',
+            note VARCHAR(300) NOT NULL DEFAULT '',
+            status VARCHAR(20) NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+
     db.commit()
     cursor.close()
     db.close()
@@ -483,7 +529,63 @@ def track_scan(table, vid, is_new):
         app.logger.exception("SCAN TRACKING FAILED")
 
 
+TENANT_SCAN_BUFFER = []
+
+
+def track_tenant_scan(rid, table, vid, is_new):
+    """Count a guest opening a hotel's own menu (kept apart from the main menu's numbers)."""
+    try:
+        ua = request.headers.get("User-Agent", "")
+        if not ua or BOT_RE.search(ua):
+            return
+        if request.method != "GET" or session.get("debasa_admin_logged_in"):
+            return
+        purpose = (request.headers.get("Sec-Purpose", "") + request.headers.get("Purpose", "")
+                   + request.headers.get("X-Moz", "")).lower()
+        if "prefetch" in purpose or "prerender" in purpose:
+            return
+        table_no = table if (table and table.isalnum() and len(table) <= 10) else None
+        now = time.time()
+        key = (vid, rid, table_no or "")
+        with SCAN_LOCK:
+            last = LAST_SEEN.get(key)
+            if last and now - last < SCAN_DEDUPE_SECONDS:
+                return
+            LAST_SEEN[key] = now
+            if len(TENANT_SCAN_BUFFER) < SCAN_BUFFER_MAX:
+                TENANT_SCAN_BUFFER.append((rid, now_local(), table_no, vid, 1 if is_new else 0))
+    except Exception:
+        app.logger.exception("TENANT SCAN TRACKING FAILED")
+
+
+def flush_tenant_scans():
+    with SCAN_LOCK:
+        rows = TENANT_SCAN_BUFFER[:]
+        del TENANT_SCAN_BUFFER[:]
+    if not rows:
+        return
+    conn = None
+    try:
+        conn = get_pool_conn()
+        cur = conn.cursor()
+        cur.executemany("INSERT INTO tenant_scans (restaurant_id, scanned_at, table_no, visitor_id, is_new) "
+                        "VALUES (%s, %s, %s, %s, %s)", rows)
+        conn.commit()
+        cur.close()
+    except Exception:
+        app.logger.exception("TENANT SCAN FLUSH FAILED")
+        with SCAN_LOCK:
+            TENANT_SCAN_BUFFER[:0] = rows[:SCAN_BUFFER_MAX]
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def flush_scans():
+    try:
+        flush_tenant_scans()
+    except Exception:
+        app.logger.exception("TENANT FLUSH WRAPPER FAILED")
     with SCAN_LOCK:
         rows = SCAN_BUFFER[:]
         del SCAN_BUFFER[:]
@@ -827,6 +929,40 @@ def get_menu():
     return menu
 
 
+@app.route("/robots.txt")
+def robots_txt():
+    body = (
+        "User-agent: *\n"
+        "Allow: /\n"
+        "Disallow: /admin\n"
+        "Disallow: /debasa-admin\n"
+        "Disallow: /api/\n\n"
+        "Sitemap: " + request.url_root + "sitemap.xml\n"
+    )
+    return Response(body, mimetype="text/plain")
+
+
+@app.route("/sitemap.xml")
+def sitemap_xml():
+    root = request.url_root
+    urls = [root]
+    try:
+        cur = get_db().cursor(dictionary=True)
+        cur.execute("SELECT slug FROM restaurants WHERE id > 1 AND enabled = 1 ORDER BY id")
+        for r in cur.fetchall():
+            urls.append(root + "r/" + r["slug"])
+        cur.close()
+    except Exception:
+        app.logger.exception("SITEMAP TENANTS FAILED")
+    today_s = date.today().isoformat()
+    xml = ['<?xml version="1.0" encoding="UTF-8"?>',
+           '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    for u in urls:
+        xml.append("<url><loc>%s</loc><lastmod>%s</lastmod><changefreq>daily</changefreq></url>" % (u, today_s))
+    xml.append("</urlset>")
+    return Response("\n".join(xml), mimetype="application/xml")
+
+
 @app.route("/health")
 def health():
     # Lightweight, no database. Point an uptime monitor here (see notes).
@@ -988,6 +1124,26 @@ def rate_menu():
         conn = get_pool_conn()
         cur = conn.cursor()
         now = now_local()
+        try:
+            rid = int(data.get("rid") or 1)
+        except (TypeError, ValueError):
+            rid = 1
+        if rid > 1:
+            cur.execute("SELECT id FROM restaurants WHERE id = %s AND enabled = 1", (rid,))
+            if cur.fetchone():
+                cur.execute("SELECT id FROM tenant_ratings WHERE restaurant_id=%s AND visitor_id=%s "
+                            "AND rated_at >= %s ORDER BY id DESC LIMIT 1", (rid, vid, now - timedelta(hours=12)))
+                trow = cur.fetchone()
+                if trow:
+                    cur.execute("UPDATE tenant_ratings SET stars=%s, comment=%s, rated_at=%s, "
+                                "table_no=COALESCE(NULLIF(%s, ''), table_no) WHERE id=%s",
+                                (stars, comment, now, table_no, trow[0]))
+                else:
+                    cur.execute("INSERT INTO tenant_ratings (restaurant_id, rated_at, visitor_id, stars, comment, table_no) "
+                                "VALUES (%s, %s, %s, %s, %s, %s)", (rid, now, vid, stars, comment, table_no))
+                conn.commit()
+            cur.close()
+            return jsonify(ok=True)
         cur.execute(
             "SELECT id FROM menu_ratings WHERE visitor_id=%s AND rated_at >= %s "
             "ORDER BY id DESC LIMIT 1", (vid, now - timedelta(hours=12)))
@@ -1455,7 +1611,7 @@ def get_restaurant_by_slug(slug):
         return hit[1]
     cur = get_db().cursor(dictionary=True)
     try:
-        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled FROM restaurants WHERE slug = %s", (slug,))
+        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled, google_review_url FROM restaurants WHERE slug = %s", (slug,))
         row = cur.fetchone()
     finally:
         cur.close()
@@ -1492,7 +1648,8 @@ def _build_tenant_page(slug, table):
             cats.append(c)
     name = rest["name"]
     view = {"name": name, "logo_url": _img_url(rest["logo"]) or _initial_logo(name),
-            "banner_url": _img_url(rest["banner"])}
+            "banner_url": _img_url(rest["banner"]),
+            "id": rest["id"], "greview": rest.get("google_review_url") or ""}
     page = render_template("index.html", menu=menu, table=table, whatsapp=_clean_phone(rest["phone"]),
                            special=get_special(rest["id"]), rest=view, categories=cats)
     return _brand_swap(page, name)
@@ -1541,6 +1698,16 @@ def tenant_menu(slug):
         response = make_response(page)
     response.headers["Content-Type"] = "text/html; charset=utf-8"
     response.headers["Vary"] = "Accept-Encoding"
+    try:
+        vid, is_new = get_visitor()
+        trest = get_restaurant_by_slug(slug)
+        if trest and trest["enabled"]:
+            track_tenant_scan(trest["id"], table, vid, is_new)
+            if is_new:
+                response.set_cookie("mm_vid", vid, max_age=60 * 60 * 24 * 365,
+                                    httponly=True, samesite="Lax", secure=request.is_secure)
+    except Exception:
+        app.logger.exception("TENANT VISIT TRACKING FAILED")
     return response
 
 
@@ -2083,6 +2250,619 @@ def set_main_subscription(subscription_id):
     finally:
         cursor.close()
     return redirect(url_for("debasa_subscription"))
+
+
+# =====================================================================
+#  GROWTH: renewal reminders, M-Pesa code payments, owner link,
+#  hotel signup requests and the Google review link
+# =====================================================================
+_PAY_CONTACT = os.getenv("CONTACT_PHONE", "0759971119")
+_GREVIEW_CACHE = {"t": 0.0, "v": ""}
+
+
+def _pay_text():
+    return os.getenv("PAY_INSTRUCTIONS",
+                     "Pay by M-Pesa and send the M-Pesa code to %s." % _PAY_CONTACT)
+
+
+def get_google_review_url():
+    """Google review link for the main menu. Never raises, so the menu can't break."""
+    now = time.time()
+    if now - _GREVIEW_CACHE["t"] < 60:
+        return _GREVIEW_CACHE["v"]
+    val = ""
+    try:
+        cur = get_db().cursor()
+        try:
+            cur.execute("SELECT google_review_url FROM debasa_qr_settings WHERE id = 1")
+            row = cur.fetchone()
+        finally:
+            cur.close()
+        val = (row[0] or "").strip() if row else ""
+        if not val.startswith("https://"):
+            val = ""
+    except Exception:
+        app.logger.warning("google_review_url not available yet")
+    _GREVIEW_CACHE["t"] = now
+    _GREVIEW_CACHE["v"] = val
+    return val
+
+
+@app.context_processor
+def _inject_growth():
+    return {"google_review": get_google_review_url}
+
+
+def _sub_state(expiry, grace, status, today=None):
+    """(label, css_key, days_left) for one subscription."""
+    today = today or date.today()
+    days = (expiry - today).days
+    if status == "pending":
+        return "Awaiting payment", "pending", days
+    if status != "active":
+        return str(status or "inactive").title(), "expired", days
+    if days > 7:
+        return "Active", "active", days
+    if days >= 0:
+        return "Expires soon", "expiring_soon", days
+    if -days <= (grace or 0):
+        return "Grace period", "grace_period", days
+    return "Expired", "expired", days
+
+
+def _add_months(start, months):
+    month_index = start.month - 1 + months
+    y = start.year + month_index // 12
+    m = month_index % 12 + 1
+    d = min(start.day, calendar.monthrange(y, m)[1])
+    return date(y, m, d)
+
+
+def _reminder_text(name, expiry, days, fee):
+    fee_t = "{:,.0f}".format(float(fee))
+    if days > 1:
+        when = "expires on %s (%d days left)" % (expiry.strftime("%d %b %Y"), days)
+    elif days == 1:
+        when = "expires tomorrow (%s)" % expiry.strftime("%d %b %Y")
+    elif days == 0:
+        when = "expires today"
+    else:
+        when = "expired %d day%s ago (%s)" % (-days, "" if days == -1 else "s", expiry.strftime("%d %b %Y"))
+    return ("Hello %s, your DEBASA QR menu subscription %s. To keep your menu online please renew "
+            "(KSh %s per month). %s Thank you!") % (name, when, fee_t, _pay_text())
+
+
+def _ensure_token(cur, conn, sub_id):
+    cur.execute("SELECT portal_token FROM debasa_subscription WHERE id = %s", (sub_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    tok = (row[0] if not isinstance(row, dict) else row["portal_token"]) or ""
+    if not tok:
+        tok = secrets.token_urlsafe(18)
+        cur.execute("UPDATE debasa_subscription SET portal_token = %s WHERE id = %s", (tok, sub_id))
+        conn.commit()
+    return tok
+
+
+@app.route("/debasa-admin/growth")
+@debasa_admin_required
+def debasa_growth():
+    show_all = request.args.get("all") == "1"
+    today = date.today()
+    rows, signups, payments, hotels, income = [], [], [], [], []
+    inc_total = inc_month = 0.0
+    error = False
+    try:
+        cur = get_db().cursor(dictionary=True)
+        cur.execute("SELECT id, customer_name, monthly_fee, expiry_date, grace_days, status, phone "
+                    "FROM debasa_subscription ORDER BY expiry_date ASC, id DESC")
+        for r in cur.fetchall():
+            label, key, days = _sub_state(r["expiry_date"], r["grace_days"], r["status"], today)
+            if not show_all and key == "active" and days > 10:
+                continue
+            phone = _clean_phone(r.get("phone"))
+            msg = _reminder_text(r["customer_name"], r["expiry_date"], days, r["monthly_fee"])
+            r.update(label=label, key=key, days=days, phone_clean=phone,
+                     wa=("https://wa.me/%s?text=%s" % (phone, quote(msg))) if phone else "",
+                     msg=msg, fee_i=int(r["monthly_fee"]))
+            rows.append(r)
+        cur.execute("SELECT id, hotel_name, owner_name, phone, city, note, created_at "
+                    "FROM signup_requests WHERE status = 'pending' ORDER BY id DESC LIMIT 50")
+        signups = cur.fetchall()
+        cur.execute("SELECT p.amount, p.payment_date, p.payment_reference, s.customer_name "
+                    "FROM debasa_subscription_payments p JOIN debasa_subscription s ON s.id = p.subscription_id "
+                    "ORDER BY p.id DESC LIMIT 10")
+        payments = cur.fetchall()
+        cur.execute("SELECT id, slug, name, enabled, google_review_url FROM restaurants WHERE id > 1 ORDER BY id")
+        hotels = cur.fetchall()
+        month_start = today.replace(day=1)
+        cur.execute("SELECT s.id, s.customer_name, "
+                    "COALESCE(SUM(p.amount), 0) AS total, "
+                    "COALESCE(SUM(CASE WHEN p.payment_date >= %s THEN p.amount ELSE 0 END), 0) AS this_month, "
+                    "COUNT(p.id) AS n, MAX(p.payment_date) AS last_paid "
+                    "FROM debasa_subscription s LEFT JOIN debasa_subscription_payments p ON p.subscription_id = s.id "
+                    "GROUP BY s.id, s.customer_name ORDER BY total DESC, s.id", (month_start,))
+        income = cur.fetchall()
+        inc_total = sum(float(i["total"]) for i in income)
+        inc_month = sum(float(i["this_month"]) for i in income)
+        cur.close()
+        for h in hotels:
+            try:
+                h["st"] = tenant_stats(h["id"])
+            except Exception:
+                h["st"] = None
+    except Exception:
+        app.logger.exception("GROWTH PAGE FAILED")
+        error = True
+    return render_template_string(_GROWTH_PAGE, rows=rows, signups=signups, payments=payments, error=error, hotels=hotels, income=income, inc_total=inc_total, inc_month=inc_month, base=request.url_root.rstrip("/"),
+                                  show_all=show_all, greview=get_google_review_url(),
+                                  signup_url=request.url_root + "signup")
+
+
+@app.route("/debasa-admin/subscriptions/<int:subscription_id>/phone", methods=["POST"])
+@debasa_admin_required
+def set_subscription_phone(subscription_id):
+    phone = _clean_phone(request.form.get("phone"))
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE debasa_subscription SET phone = %s WHERE id = %s", (phone, subscription_id))
+        conn.commit()
+        cur.close()
+        flash("Phone saved.", "success")
+    except Exception:
+        conn.rollback()
+        app.logger.exception("SAVE PHONE FAILED")
+        flash("Could not save the phone number.", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("debasa_growth", all=request.args.get("all")))
+
+
+@app.route("/debasa-admin/subscriptions/<int:subscription_id>/pay", methods=["POST"])
+@debasa_admin_required
+def record_subscription_payment(subscription_id):
+    code = re.sub(r"[^A-Za-z0-9]", "", request.form.get("code", "")).upper()
+    try:
+        months = int(request.form.get("months", "1"))
+    except ValueError:
+        months = 0
+    if len(code) < 6 or len(code) > 20 or months not in (1, 3, 6, 12):
+        flash("Enter the M-Pesa code (6 to 20 letters and numbers) and choose the months.", "error")
+        return redirect(url_for("debasa_growth"))
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT id, customer_name, monthly_fee, expiry_date, status FROM debasa_subscription "
+                    "WHERE id = %s", (subscription_id,))
+        sub = cur.fetchone()
+        if not sub:
+            flash("Subscription not found.", "error")
+            return redirect(url_for("debasa_growth"))
+        cur.execute("SELECT COUNT(*) AS c FROM debasa_subscription_payments WHERE payment_reference = %s", (code,))
+        if cur.fetchone()["c"]:
+            flash("That M-Pesa code was already recorded. Each code can only be used once.", "error")
+            return redirect(url_for("debasa_growth"))
+        try:
+            amount = Decimal(request.form.get("amount") or "")
+            if not amount.is_finite() or amount <= 0 or amount > Decimal("99999999"):
+                raise InvalidOperation
+        except InvalidOperation:
+            amount = sub["monthly_fee"] * months
+        start = max(date.today(), sub["expiry_date"])
+        new_expiry = _add_months(start, months)
+        cur.execute("INSERT INTO debasa_subscription_payments "
+                    "(subscription_id, amount, payment_date, payment_reference, confirmed_by, notes) "
+                    "VALUES (%s, %s, %s, %s, 'admin', %s)",
+                    (subscription_id, amount, date.today(), code,
+                     "M-Pesa, %d month%s" % (months, "" if months == 1 else "s")))
+        new_status = sub["status"] if sub["status"] == "cancelled" else "active"
+        cur.execute("UPDATE debasa_subscription SET expiry_date = %s, status = %s WHERE id = %s",
+                    (new_expiry, new_status, subscription_id))
+        cur.execute("UPDATE debasa_qr_settings SET menu_override = 0 WHERE id = 1")
+        conn.commit()
+        cur.close()
+        invalidate_caches()
+        flash("Recorded %s. %s now runs until %s." % (code, sub["customer_name"], new_expiry.strftime("%d %b %Y")), "success")
+    except Exception:
+        conn.rollback()
+        app.logger.exception("RECORD PAYMENT FAILED")
+        flash("Could not record the payment. Nothing was changed.", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("debasa_growth"))
+
+
+@app.route("/debasa-admin/subscriptions/<int:subscription_id>/owner-link")
+@debasa_admin_required
+def subscription_owner_link(subscription_id):
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor()
+        tok = _ensure_token(cur, conn, subscription_id)
+        cur.close()
+    finally:
+        conn.close()
+    if not tok:
+        return "Subscription not found.", 404
+    return redirect("/owner/" + tok)
+
+
+@app.route("/owner/<token>")
+@limiter.limit("120 per hour")
+def owner_portal(token):
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{16,40}", token or ""):
+        return "Not found", 404
+    try:
+        cur = get_db().cursor(dictionary=True)
+        cur.execute("SELECT id, customer_name, monthly_fee, expiry_date, grace_days, status, restaurant_id FROM debasa_subscription "
+                    "WHERE portal_token = %s", (token,))
+        sub = cur.fetchone()
+        if not sub:
+            cur.close()
+            return "This link is not valid. Please ask DEBASA for a new one.", 404
+        cur.execute("SELECT amount, payment_date, payment_reference FROM debasa_subscription_payments "
+                    "WHERE subscription_id = %s ORDER BY id DESC LIMIT 6", (sub["id"],))
+        pays = cur.fetchall()
+        cur.close()
+    except Exception:
+        app.logger.exception("OWNER PORTAL FAILED")
+        return "Temporarily unavailable. Please try again in a moment.", 503
+    label, key, days = _sub_state(sub["expiry_date"], sub["grace_days"], sub["status"])
+    stats = None
+    try:
+        eff = get_menu_settings()
+        if eff and eff.get("sub_id") == sub["id"]:
+            d = analytics_data("30", None, None, None, None)
+            k, fb = d["kpi"], d["feedback"]
+            stats = {"scans": k["period_scans"], "phones": k["period_visitors"],
+                     "returning": k["period_returning_pct"], "peak": k["peak_hour"],
+                     "rating": fb["rating"]["avg"], "reviews": fb["rating"]["total"]}
+        else:
+            trid = int(sub.get("restaurant_id") or 0)
+            if trid <= 1:
+                cur2 = get_db().cursor()
+                cur2.execute("SELECT id FROM restaurants WHERE id > 1 AND LOWER(name) = LOWER(%s) LIMIT 1", (sub["customer_name"],))
+                m = cur2.fetchone()
+                cur2.close()
+                trid = int(m[0]) if m else 0
+            if trid > 1:
+                stats = tenant_stats(trid)
+    except Exception:
+        app.logger.exception("OWNER PORTAL STATS FAILED")
+    resp = make_response(render_template_string(
+        _OWNER_PAGE, s=sub, label=label, key=key, days=days, pays=pays, stats=stats,
+        pay_text=_pay_text(), contact=_PAY_CONTACT, fee_t="{:,.0f}".format(float(sub["monthly_fee"]))))
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp
+
+
+@app.route("/signup", methods=["GET", "POST"])
+@limiter.limit("6 per hour", methods=["POST"])
+def public_signup():
+    sent, error = False, ""
+    if request.method == "POST":
+        if request.form.get("website"):       # honeypot: real people leave this empty
+            return redirect(url_for("public_signup"))
+        name = _clean_name(request.form.get("hotel_name"))
+        owner = _clean_name(request.form.get("owner_name"))
+        phone = _clean_phone(request.form.get("phone"))
+        city = _clean_name(request.form.get("city"))
+        note = re.sub(r"\s+", " ", request.form.get("note", "")).strip()[:300]
+        if len(name) < 2 or len(owner) < 2 or len(phone) < 9:
+            error = "Please type the hotel name, your name and a phone number we can reach."
+        else:
+            try:
+                conn = get_pool_conn()
+                try:
+                    cur = conn.cursor()
+                    cur.execute("INSERT INTO signup_requests (hotel_name, owner_name, phone, city, note) "
+                                "VALUES (%s, %s, %s, %s, %s)", (name, owner, phone, city, note))
+                    conn.commit()
+                    cur.close()
+                finally:
+                    conn.close()
+                sent = True
+            except Exception:
+                app.logger.exception("SIGNUP FAILED")
+                error = "Sorry, we could not save that. Please try again in a moment."
+    return render_template_string(_SIGNUP_PAGE, sent=sent, error=error, contact=_PAY_CONTACT)
+
+
+@app.route("/debasa-admin/signups/<int:signup_id>/<action>", methods=["POST"])
+@debasa_admin_required
+def review_signup(signup_id, action):
+    if action not in ("approve", "reject"):
+        return "Not found", 404
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT id, hotel_name, phone, status FROM signup_requests WHERE id = %s", (signup_id,))
+        s = cur.fetchone()
+        if not s or s["status"] != "pending":
+            flash("That request was already handled.", "error")
+            return redirect(url_for("debasa_growth"))
+        if action == "reject":
+            cur.execute("UPDATE signup_requests SET status = 'rejected' WHERE id = %s", (signup_id,))
+            conn.commit()
+            flash("Request rejected.", "success")
+            return redirect(url_for("debasa_growth"))
+        base_slug = _slugify(s["hotel_name"])
+        slug, n = base_slug, 1
+        while True:
+            cur.execute("SELECT COUNT(*) AS c FROM restaurants WHERE slug = %s", (slug,))
+            if not cur.fetchone()["c"] and slug != "magic-mandi":
+                break
+            n += 1
+            slug = "%s-%d" % (base_slug[:36], n)
+        cur.execute("INSERT INTO restaurants (slug, name, phone) VALUES (%s, %s, %s)", (slug, s["hotel_name"], s["phone"]))
+        rid = cur.lastrowid
+        cur.execute("INSERT IGNORE INTO menu_special (id) VALUES (%s)", (rid,))
+        today = date.today()
+        cur.execute("INSERT INTO debasa_subscription (customer_name, monthly_fee, start_date, expiry_date, grace_days, status, phone, restaurant_id) "
+                    "VALUES (%s, %s, %s, %s, %s, 'pending', %s, %s)",
+                    (s["hotel_name"], Decimal("1000"), today, today + timedelta(days=14), 7, s["phone"], rid))
+        cur.execute("UPDATE signup_requests SET status = 'approved' WHERE id = %s", (signup_id,))
+        conn.commit()
+        invalidate_caches()
+        flash("Approved. Menu link: /r/%s. Add their dishes from Restaurants, then Activate the subscription once they pay." % slug, "success")
+    except Exception:
+        conn.rollback()
+        app.logger.exception("REVIEW SIGNUP FAILED")
+        flash("Could not process that request. Nothing was changed.", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("debasa_growth"))
+
+
+def tenant_stats(rid, days=30):
+    """Scan and rating numbers for one hotel's own menu (last N days)."""
+    since = now_local() - timedelta(days=days)
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT COUNT(*) AS c, COUNT(DISTINCT visitor_id) AS u, SUM(CASE WHEN is_new = 0 THEN 1 ELSE 0 END) AS back "
+                    "FROM tenant_scans WHERE restaurant_id = %s AND scanned_at >= %s", (rid, since))
+        k = cur.fetchone() or {}
+        scans = int(k.get("c") or 0)
+        cur.execute("SELECT HOUR(scanned_at) AS h, COUNT(*) AS c FROM tenant_scans "
+                    "WHERE restaurant_id = %s AND scanned_at >= %s GROUP BY HOUR(scanned_at) ORDER BY c DESC LIMIT 1",
+                    (rid, since))
+        pk = cur.fetchone()
+        cur.execute("SELECT COUNT(*) AS c, AVG(stars) AS a FROM tenant_ratings "
+                    "WHERE restaurant_id = %s AND rated_at >= %s", (rid, since))
+        r = cur.fetchone() or {}
+    finally:
+        cur.close()
+    return {"scans": scans, "phones": int(k.get("u") or 0),
+            "returning": round(100 * int(k.get("back") or 0) / scans) if scans else 0,
+            "peak": ("%02d:00" % pk["h"]) if pk else "-",
+            "reviews": int(r.get("c") or 0), "rating": round(float(r.get("a") or 0), 1)}
+
+
+@app.route("/debasa-admin/growth/google/<int:rid>", methods=["POST"])
+@debasa_admin_required
+def save_tenant_google(rid):
+    url = request.form.get("url", "").strip()[:500]
+    if url and not url.startswith("https://"):
+        flash("The Google review link must start with https://", "error")
+        return redirect(url_for("debasa_growth"))
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE restaurants SET google_review_url = %s WHERE id = %s AND id > 1", (url, rid))
+        conn.commit()
+        cur.close()
+        invalidate_caches()
+        flash("Hotel Google link saved." if url else "Hotel Google link removed.", "success")
+    except Exception:
+        conn.rollback()
+        app.logger.exception("SAVE TENANT GOOGLE FAILED")
+        flash("Could not save the link.", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("debasa_growth"))
+
+
+@app.route("/debasa-admin/growth/google", methods=["POST"])
+@debasa_admin_required
+def save_google_review():
+    url = request.form.get("url", "").strip()[:500]
+    if url and not url.startswith("https://"):
+        flash("The Google review link must start with https://", "error")
+        return redirect(url_for("debasa_growth"))
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("UPDATE debasa_qr_settings SET google_review_url = %s WHERE id = 1", (url,))
+        conn.commit()
+        cur.close()
+        _GREVIEW_CACHE["t"] = 0.0
+        invalidate_caches()
+        flash("Google review link saved." if url else "Google review link removed.", "success")
+    except Exception:
+        conn.rollback()
+        app.logger.exception("SAVE GOOGLE LINK FAILED")
+        flash("Could not save the link.", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("debasa_growth"))
+
+
+
+_GX_HEAD = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#08070d">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#08070d;--line:rgba(255,255,255,.09);--hi:rgba(255,255,255,.22);--tx:#f6f3ff;--t2:#b5b0c9;--mu:#7a7592;--c1:#ff8fd0;--c2:#9b8cff;--c3:#6fe3ff;--t:#ffe08a;--ok:#5af0b0;--amber:#ffc857;--red:#ff5c7a;--s:"Instrument Serif",Georgia,serif;--f:Geist,system-ui,sans-serif;--m:"Geist Mono",ui-monospace,monospace;--ease:cubic-bezier(.16,1,.3,1)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--tx);font:400 15px/1.5 var(--f);min-height:100vh;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:-10%;z-index:0;pointer-events:none;background:radial-gradient(40% 35% at 12% 8%,rgba(155,140,255,.30),transparent 70%),radial-gradient(38% 34% at 90% 14%,rgba(255,143,208,.20),transparent 70%),radial-gradient(34% 30% at 60% 100%,rgba(111,227,255,.18),transparent 70%)}
+a{color:inherit;text-decoration:none}button,input,select,textarea{font:inherit;color:inherit}
+.w{position:relative;z-index:1;max-width:980px;margin:0 auto;padding:26px 18px 90px}
+.top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:22px}
+.brand{font:400 26px var(--s);margin-right:auto}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.04);font-weight:500;font-size:13px;transition:.3s var(--ease)}
+.pill:hover{border-color:var(--hi);transform:translateY(-2px)}
+h1{font:400 clamp(42px,8vw,72px)/.95 var(--s);letter-spacing:-2px;margin:6px 0 8px}
+h1 i{background:linear-gradient(100deg,var(--c1),var(--c2),var(--c3));-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{font:400 32px var(--s);margin:38px 0 14px;display:flex;align-items:center;gap:12px}
+h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--hi),transparent)}
+.sub{color:var(--t2);max-width:560px}
+.card{background:linear-gradient(160deg,rgba(24,20,38,.72),rgba(10,8,17,.86));border:1px solid var(--line);border-radius:24px;padding:18px 20px;margin:12px 0;backdrop-filter:blur(14px)}
+.row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.nm{font:400 25px/1.1 var(--s)}
+.mono{font:500 11px var(--m);letter-spacing:.8px;text-transform:uppercase;color:var(--mu)}
+.chip{padding:5px 11px;border-radius:99px;font:600 10px var(--m);letter-spacing:1px;text-transform:uppercase;border:1px solid;color:var(--st);border-color:color-mix(in srgb,var(--st) 50%,transparent);background:color-mix(in srgb,var(--st) 12%,transparent)}
+.active{--st:var(--ok)}.expiring_soon{--st:var(--amber)}.grace_period{--st:#ff8a3d}.expired{--st:var(--red)}.pending{--st:#b79cff}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:10px 18px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-weight:600;font-size:13px;cursor:pointer;transition:.3s var(--ease);white-space:nowrap}
+.btn:hover{transform:translateY(-2px);border-color:var(--hi)}
+.btn.pri{border:0;color:#0a0810;background:linear-gradient(110deg,var(--c1),var(--c2),var(--c3))}
+.btn.wa{background:color-mix(in srgb,#25d366 20%,transparent);border-color:color-mix(in srgb,#25d366 55%,transparent);color:#9dffc0}
+.btn.bad{color:var(--red);border-color:color-mix(in srgb,var(--red) 45%,transparent)}
+.btn.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
+input,select,textarea{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:14px;padding:10px 14px;outline:0;transition:.25s}
+input:focus,select:focus,textarea:focus{border-color:var(--c3);box-shadow:0 0 0 3px color-mix(in srgb,var(--c3) 16%,transparent)}
+select option{background:#0f0d17}
+form.inl{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pay{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)}
+.toast{padding:13px 20px;border-radius:99px;margin:8px 0;border:1px solid var(--hi);background:rgba(14,12,22,.9)}
+.toast.success{border-color:color-mix(in srgb,var(--ok) 60%,transparent)}.toast.error{border-color:color-mix(in srgb,var(--red) 65%,transparent)}
+.empty{color:var(--mu);padding:14px 4px}
+.tab{color:var(--mu);font-size:13px}
+@media(max-width:620px){.card{padding:16px}.nm{font-size:22px}}
+</style></head><body><div class="w">"""
+
+_GROWTH_PAGE = _GX_HEAD + r"""
+<div class="top"><a class="brand" href="/debasa-admin/subscriptions">DEBASA</a>
+  <a class="pill" href="/debasa-admin/subscriptions">◈ Command center</a>
+  <a class="pill" href="/debasa-admin/restaurants">🏨 Restaurants</a></div>
+{% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}<div class="toast {{ cat }}">{{ m }}</div>{% endfor %}{% endwith %}
+<h1>Growth <i>desk</i></h1>
+<p class="sub">Renewals, payments, new hotels and reviews.</p>
+{% if error %}<div class="toast error">Could not load. Check the database connection.</div>{% endif %}
+
+<h2>Renewals</h2>
+<div class="row" style="margin-bottom:6px"><span class="mono">{{ 'All accounts' if show_all else 'Due within 10 days, or already late' }}</span>
+  <a class="pill" href="?all={{ '0' if show_all else '1' }}">{{ 'Show only due' if show_all else 'Show all' }}</a></div>
+{% for r in rows %}
+<div class="card {{ r.key }}">
+  <div class="row"><div><div class="nm">{{ r.customer_name }}</div>
+    <div class="mono">KSh {{ '{:,.0f}'.format(r.monthly_fee) }} · {{ r.expiry_date.strftime('%d %b %Y') }} · {% if r.days < 0 %}{{ -r.days }} day(s) late{% else %}{{ r.days }} day(s) left{% endif %}</div></div>
+    <span class="chip" style="margin-left:auto">{{ r.label }}</span></div>
+  <div class="row" style="margin-top:14px">
+    <form class="inl" method="POST" action="/debasa-admin/subscriptions/{{ r.id }}/phone"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input name="phone" value="{{ r.phone_clean }}" placeholder="Owner phone 07…" inputmode="tel" style="width:170px"><button class="btn" type="submit">Save</button></form>
+    {% if r.wa %}<a class="btn wa" href="{{ r.wa }}" target="_blank" rel="noopener">💬 Send reminder</a>{% else %}<span class="mono">Add a phone to send a reminder</span>{% endif %}
+    <a class="btn" href="/debasa-admin/subscriptions/{{ r.id }}/owner-link" target="_blank" rel="noopener">🔗 Owner link</a>
+  </div>
+  <form class="inl pay" method="POST" action="/debasa-admin/subscriptions/{{ r.id }}/pay"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input name="code" placeholder="M-Pesa code e.g. SLK4X9ABCD" required maxlength="20" style="flex:1 1 210px;text-transform:uppercase">
+    <select name="months"><option value="1">1 month</option><option value="3">3 months</option><option value="6">6 months</option><option value="12">12 months</option></select>
+    <input name="amount" placeholder="Amount (optional)" inputmode="numeric" style="width:150px">
+    <button class="btn pri" type="submit" onclick="return confirm('Record this payment and renew {{ r.customer_name|e }}?')">✓ Record payment</button>
+  </form>
+</div>
+{% else %}<div class="empty">Nobody is due. 🎉</div>{% endfor %}
+
+<h2>New hotel requests</h2>
+<p class="sub" style="margin-bottom:8px">Hotels fill the form at <b>{{ signup_url }}</b>. Share that link on WhatsApp or print it.</p>
+{% for s in signups %}
+<div class="card"><div class="row"><div><div class="nm">{{ s.hotel_name }}</div>
+  <div class="mono">{{ s.owner_name }} · {{ s.phone }}{% if s.city %} · {{ s.city }}{% endif %}</div>
+  {% if s.note %}<div class="tab" style="margin-top:6px">“{{ s.note }}”</div>{% endif %}</div>
+  <div class="row" style="margin-left:auto">
+    <a class="btn wa" href="https://wa.me/{{ s.phone }}" target="_blank" rel="noopener">💬 Chat</a>
+    <form method="POST" action="/debasa-admin/signups/{{ s.id }}/approve"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn ok" type="submit">✓ Approve</button></form>
+    <form method="POST" action="/debasa-admin/signups/{{ s.id }}/reject" onsubmit="return confirm('Reject this request?')"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn bad" type="submit">✕</button></form>
+  </div></div></div>
+{% else %}<div class="empty">No new requests.</div>{% endfor %}
+
+<h2>Google reviews</h2>
+<div class="card"><p class="tab" style="margin-bottom:10px">Guests who rate 4 or 5 stars on the main menu are invited to leave a Google review. Paste the hotel's Google review link (it starts with https://).</p>
+  <form class="inl" method="POST" action="/debasa-admin/growth/google"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input name="url" value="{{ greview }}" placeholder="https://g.page/r/…/review" style="flex:1 1 320px"><button class="btn pri" type="submit">Save</button></form></div>
+
+<h2>Hotel menus</h2>
+<p class="sub" style="margin-bottom:8px">Each hotel has its own link. Make the table QR from <b>link?table=5</b> (change 5 to the table number), so scans are counted per table.</p>
+{% for h in hotels %}
+<div class="card"><div class="row"><div><div class="nm">{{ h.name }}</div>
+  <div class="mono">{{ base }}/r/{{ h.slug }}{% if not h.enabled %} · off{% endif %}</div></div>
+  <a class="btn" style="margin-left:auto" href="/r/{{ h.slug }}" target="_blank" rel="noopener">Open menu</a></div>
+  {% if h.st %}<div class="mono" style="margin-top:10px">Last 30 days · {{ h.st.scans }} scans · {{ h.st.phones }} phones · {{ h.st.returning }}% came back · busiest {{ h.st.peak }}{% if h.st.reviews %} · {{ h.st.rating }}/5 from {{ h.st.reviews }} ratings{% endif %}</div>{% endif %}
+  <form class="inl pay" method="POST" action="/debasa-admin/growth/google/{{ h.id }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input name="url" value="{{ h.google_review_url }}" placeholder="This hotel's Google review link (https://…)" style="flex:1 1 280px"><button class="btn pri" type="submit">Save</button></form>
+</div>
+{% else %}<div class="empty">No hotels added yet.</div>{% endfor %}
+
+<h2>Income</h2>
+<div class="row" style="gap:12px">
+  <div class="card" style="flex:1 1 200px"><div class="mono">This month</div><div class="nm" style="font-size:38px">KSh {{ '{:,.0f}'.format(inc_month) }}</div></div>
+  <div class="card" style="flex:1 1 200px"><div class="mono">All time</div><div class="nm" style="font-size:38px">KSh {{ '{:,.0f}'.format(inc_total) }}</div></div>
+</div>
+{% for i in income %}<div class="card" style="padding:12px 18px"><div class="row"><b>{{ i.customer_name }}</b>
+  <span class="mono">{{ i.n }} payment(s){% if i.last_paid %} · last {{ i.last_paid.strftime('%d %b %Y') }}{% endif %}</span>
+  <span style="margin-left:auto;text-align:right"><b>KSh {{ '{:,.0f}'.format(i.total) }}</b><div class="mono">this month {{ '{:,.0f}'.format(i.this_month) }}</div></span></div></div>
+{% else %}<div class="empty">No hotels yet.</div>{% endfor %}
+
+<h2>Recent payments</h2>
+{% for p in payments %}<div class="card" style="padding:12px 18px"><div class="row"><b>{{ p.customer_name }}</b><span class="mono">{{ p.payment_reference }} · {{ p.payment_date.strftime('%d %b %Y') }}</span>
+  <b style="margin-left:auto">KSh {{ '{:,.0f}'.format(p.amount) }}</b></div></div>
+{% else %}<div class="empty">No payments recorded yet.</div>{% endfor %}
+</div></body></html>"""
+
+_OWNER_PAGE = _GX_HEAD.replace("<head>", '<head><meta name="robots" content="noindex,nofollow"><title>Your DEBASA QR account</title>') + r"""
+<div class="top"><span class="brand">DEBASA</span><span class="mono">Owner view</span></div>
+<h1>{{ s.customer_name }}</h1>
+<div class="row"><span class="chip {{ key }}">{{ label }}</span>
+  <span class="mono">{% if days < 0 %}{{ -days }} day(s) overdue{% else %}{{ days }} day(s) left{% endif %} · until {{ s.expiry_date.strftime('%d %b %Y') }}</span></div>
+
+{% if key in ('expiring_soon','grace_period','expired','pending') %}
+<div class="card" style="margin-top:22px;border-color:color-mix(in srgb,var(--amber) 50%,transparent)">
+  <div class="nm">Renew your menu</div>
+  <p class="sub" style="margin-top:6px">Monthly fee: <b>KSh {{ fee_t }}</b>. {{ pay_text }}</p>
+  <a class="btn wa" style="margin-top:12px" href="https://wa.me/{{ contact | replace('+','') }}" target="_blank" rel="noopener">💬 Message DEBASA</a>
+</div>{% endif %}
+
+{% if stats %}
+<h2>Last 30 days</h2>
+<div class="row" style="gap:12px">
+  <div class="card" style="flex:1 1 150px"><div class="mono">Menu scans</div><div class="nm" style="font-size:40px">{{ stats.scans }}</div></div>
+  <div class="card" style="flex:1 1 150px"><div class="mono">Different phones</div><div class="nm" style="font-size:40px">{{ stats.phones }}</div></div>
+  <div class="card" style="flex:1 1 150px"><div class="mono">Came back</div><div class="nm" style="font-size:40px">{{ stats.returning }}%</div></div>
+  <div class="card" style="flex:1 1 150px"><div class="mono">Busiest hour</div><div class="nm" style="font-size:40px">{{ stats.peak }}</div></div>
+  {% if stats.reviews %}<div class="card" style="flex:1 1 150px"><div class="mono">Rating</div><div class="nm" style="font-size:40px">{{ stats.rating }}<span style="font-size:20px;color:var(--mu)"> / 5</span></div><div class="mono">{{ stats.reviews }} reviews</div></div>{% endif %}
+</div>{% endif %}
+
+<h2>Payments</h2>
+{% for p in pays %}<div class="card" style="padding:12px 18px"><div class="row"><span class="mono">{{ p.payment_date.strftime('%d %b %Y') }} · {{ p.payment_reference }}</span><b style="margin-left:auto">KSh {{ '{:,.0f}'.format(p.amount) }}</b></div></div>
+{% else %}<div class="empty">No payments yet.</div>{% endfor %}
+<p class="mono" style="margin-top:40px">Questions? {{ contact }}</p>
+</div></body></html>"""
+
+_SIGNUP_PAGE = _GX_HEAD.replace("<head>", '<head><title>Get your QR menu | DEBASA</title><meta name="description" content="Put your restaurant menu on a QR code. Photos, prices, live availability and analytics for hotels and restaurants in Kenya.">') + r"""
+<div class="top"><span class="brand">DEBASA</span><span class="mono">QR menus</span></div>
+{% if sent %}
+<h1>Thank <i>you</i></h1><p class="sub">We got your request and will contact you on WhatsApp or by phone very soon.</p>
+{% else %}
+<h1>Your menu,<br><i>on a QR code</i></h1>
+<p class="sub">Photos, prices, live availability and scan reports for your guests and your team. Tell us about your place and we will set it up.</p>
+{% if error %}<div class="toast error" style="margin-top:16px">{{ error }}</div>{% endif %}
+<form method="POST" class="card" style="margin-top:22px;display:grid;gap:12px"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input name="hotel_name" placeholder="Hotel or restaurant name" required maxlength="60">
+  <input name="owner_name" placeholder="Your name" required maxlength="60">
+  <input name="phone" placeholder="Phone / WhatsApp, e.g. 0712345678" required inputmode="tel" maxlength="20">
+  <input name="city" placeholder="Town or city" maxlength="60">
+  <textarea name="note" rows="3" maxlength="300" placeholder="Anything we should know? (optional)"></textarea>
+  <input name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
+  <button class="btn pri" type="submit" style="padding:14px">Request my QR menu</button>
+</form>
+<p class="mono" style="margin-top:18px">Or call / WhatsApp {{ contact }}</p>
+{% endif %}
+</div></body></html>"""
+
 
 
 @app.route("/debasa-admin/menu-control", methods=["POST"])
