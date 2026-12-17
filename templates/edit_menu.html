@@ -1,376 +1,44 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#000000">
-    <title>Edit Menu Item | DEBASA QR</title>
-
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="shortcut icon" href="{{ url_for('static', filename='images/logo.jpeg') }}?v=11" type="image/jpeg">
-
-    <style>
-        @property --angle { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
-
-        :root {
-            --gold-1: #f6e3a1; --gold-2: #d9a93b; --gold-3: #a8741a;
-            --text: #f5efe0; --muted: #9a917c; --line: rgba(217,169,59,.22);
-            --red: #ff9aa8;
-        }
-        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-
-        body {
-            margin: 0; min-height: 100vh; color: var(--text);
-            font-family: "Inter", system-ui, sans-serif;
-            background: radial-gradient(900px 500px at 80% -10%, rgba(217,169,59,.14), transparent 60%), #000;
-            overflow-x: hidden;
-        }
-
-        .gold-text {
-            background: linear-gradient(110deg, var(--gold-3), var(--gold-1) 35%, var(--gold-2) 55%, var(--gold-1) 80%, var(--gold-3));
-            background-size: 220% 100%;
-            -webkit-background-clip: text; background-clip: text;
-            -webkit-text-fill-color: transparent; color: transparent;
-            animation: shimmer 6s linear infinite;
-        }
-        @keyframes shimmer { to { background-position: -220% 0; } }
-
-        .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 5%; border-bottom: 1px solid var(--line); background: rgba(0,0,0,.7); }
-        .brand { font-size: 19px; font-weight: 800; letter-spacing: -.5px; color: inherit; text-decoration: none; }
-        .brand small { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: 2.5px; }
-        .back { color: #d8cfb8; font-size: 12px; font-weight: 600; text-decoration: none; padding: 9px 15px; border: 1px solid var(--line); border-radius: 10px; transition: border-color .2s, color .2s; }
-        .back:hover { border-color: var(--gold-2); color: #fff; }
-
-        main { width: min(780px, 92%); margin: 44px auto 70px; }
-        .eyebrow { color: var(--gold-2); font-size: 11px; font-weight: 800; letter-spacing: 3px; text-transform: uppercase; }
-        h1 { margin: 12px 0 8px; font-size: clamp(28px, 5vw, 40px); letter-spacing: -1.4px; }
-        .intro { margin: 0 0 28px; color: var(--muted); font-size: 14px; line-height: 1.8; }
-
-        .card {
-            position: relative; padding: 30px; border-radius: 24px;
-            background: linear-gradient(160deg, #110f09, #050403);
-            border: 1px solid rgba(217,169,59,.16); box-shadow: 0 28px 80px rgba(0,0,0,.6);
-        }
-        .card::before {
-            content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px;
-            background: conic-gradient(from var(--angle), transparent 0 60%, var(--gold-1) 78%, var(--gold-2) 88%, transparent);
-            -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-            -webkit-mask-composite: xor;
-            mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-            mask-composite: exclude;
-            animation: spin 7s linear infinite; pointer-events: none; opacity: .75;
-        }
-        @keyframes spin { to { --angle: 360deg; } }
-
-        .error { margin-bottom: 22px; padding: 14px 16px; border: 1px solid rgba(255,154,168,.4); border-radius: 12px; background: rgba(255,154,168,.08); color: #ffc2cb; font-size: 13px; line-height: 1.7; }
-
-        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px 18px; }
-        .field { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-        .full { grid-column: 1 / -1; }
-        label { color: #d6ccb4; font-size: 12px; font-weight: 600; }
-        .hint { color: #7c745f; font-size: 11.5px; line-height: 1.6; }
-
-        input[type=text], input[type=number], textarea {
-            width: 100%; min-height: 48px; padding: 13px 15px; border: 1px solid rgba(217,169,59,.25); border-radius: 12px; outline: none;
-            background: rgba(8,7,4,.9); color: var(--text); font-family: inherit; font-size: 14px; transition: border-color .2s, box-shadow .2s;
-        }
-        textarea { min-height: 110px; resize: vertical; line-height: 1.6; }
-        input::placeholder, textarea::placeholder { color: #6d6654; }
-        input:focus, textarea:focus { border-color: var(--gold-2); box-shadow: 0 0 0 4px rgba(217,169,59,.13); }
-
-        /* photo chooser */
-        .photo-row { display: flex; gap: 12px; align-items: stretch; }
-        .photo-row input { flex: 1; }
-        .preview {
-            flex: 0 0 auto; width: 74px; height: 74px; border-radius: 14px; border: 1px solid var(--line);
-            background: rgba(8,7,4,.9) center/cover no-repeat; display: grid; place-items: center; color: #5f5846; font-size: 10px; text-align: center; overflow: hidden;
-        }
-        .preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
-        .btn {
-            display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 0 20px; border-radius: 12px;
-            border: 1px solid var(--line); background: transparent; color: var(--gold-1); font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer; text-decoration: none;
-            transition: transform .2s, border-color .2s, background .2s, box-shadow .2s;
-        }
-        .btn:hover { border-color: var(--gold-2); background: rgba(217,169,59,.08); transform: translateY(-1px); }
-        .btn.primary { color: #1a1206; border-color: transparent; background: linear-gradient(135deg, var(--gold-1), var(--gold-2) 55%, var(--gold-3)); box-shadow: 0 10px 30px rgba(217,169,59,.3); }
-        .btn.primary:hover { box-shadow: 0 14px 40px rgba(217,169,59,.45); background: linear-gradient(135deg, var(--gold-1), var(--gold-2) 55%, var(--gold-3)); }
-        .btn:disabled { opacity: .65; cursor: wait; transform: none; }
-
-        .photo-btns { display: flex; gap: 10px; flex-wrap: wrap; }
-        .status { min-height: 18px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
-        .status.ok { color: #bfeed5; }
-        .status.bad { color: #ffc2cb; }
-        .status.busy { color: var(--gold-1); }
-
-        .actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 30px; }
-
-        /* picker modal */
-        .modal { position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center; padding: 18px; background: rgba(0,0,0,.82); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
-        .modal.open { display: flex; }
-        .sheet { width: min(900px, 100%); max-height: 88vh; display: flex; flex-direction: column; border-radius: 24px; border: 1px solid rgba(217,169,59,.3); background: linear-gradient(160deg, #130f08, #060504); box-shadow: 0 40px 120px rgba(0,0,0,.8); overflow: hidden; animation: pop .25s cubic-bezier(.2,.9,.2,1); }
-        @keyframes pop { from { opacity: 0; transform: translateY(18px) scale(.98); } to { opacity: 1; transform: none; } }
-        .sheet-head { display: flex; gap: 12px; align-items: center; padding: 18px 20px; border-bottom: 1px solid var(--line); }
-        .sheet-head h3 { margin: 0; font-size: 16px; flex: 0 0 auto; }
-        .sheet-head input { flex: 1; min-height: 42px; }
-        .x { flex: 0 0 auto; width: 42px; height: 42px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--gold-1); font-size: 18px; cursor: pointer; }
-        .x:hover { border-color: var(--gold-2); }
-        .sheet-body { padding: 18px 20px 22px; overflow-y: auto; }
-        .count { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
-        .photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; }
-        .pick { position: relative; padding: 0; border: 1px solid rgba(217,169,59,.16); border-radius: 14px; background: #0a0804; color: var(--text); cursor: pointer; overflow: hidden; text-align: left; font-family: inherit; transition: transform .2s, border-color .2s, box-shadow .2s; }
-        .pick:hover { transform: translateY(-3px); border-color: var(--gold-2); box-shadow: 0 12px 30px rgba(0,0,0,.6); }
-        .pick.on { border-color: var(--gold-1); box-shadow: 0 0 0 2px rgba(246,227,161,.5); }
-        .pick img { display: block; width: 100%; height: 110px; object-fit: cover; background: #14100a; }
-        .pick span { display: block; padding: 9px 11px 11px; font-size: 11px; line-height: 1.4; color: #cfc5ab; word-break: break-word; }
-        .state { padding: 40px 10px; text-align: center; color: var(--muted); font-size: 14px; line-height: 1.8; }
-
-        @media (max-width: 640px) {
-            .grid { grid-template-columns: 1fr; }
-            .full { grid-column: auto; }
-            .card { padding: 22px 17px; }
-            .actions { flex-direction: column-reverse; }
-            .actions .btn { width: 100%; }
-            .photo-row { flex-wrap: wrap; }
-            .photo-row input { flex: 1 1 100%; }
-            .photos { grid-template-columns: repeat(2, 1fr); }
-        }
-        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-    </style>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="robots" content="noindex,nofollow">
+<title>Edit dish | DEBASA</title>
+<link rel="icon" type="image/png" href="{{ url_for('static', filename='images/logo.jpeg') }}">
+{% include '_admin_theme.html' %}
+<style>
+.fm{max-width:760px}
+.fm .ax-card{padding:26px}
+.fm .t{font:500 12px var(--ax-mono);letter-spacing:1px;text-transform:uppercase;color:var(--ax-mute);margin:0 0 16px}
+.fm .g{display:grid;grid-template-columns:1fr 1fr;gap:16px}.fm .full{grid-column:1/-1}
+@media(max-width:620px){.fm .g{grid-template-columns:1fr}}
+.fm label.l{display:block;font:500 11px var(--ax-mono);letter-spacing:.8px;text-transform:uppercase;color:var(--ax-mute);margin:0 0 7px 4px}
+.fm input,.fm select,.fm textarea{width:100%;height:46px;padding:0 18px;border-radius:99px;border:1px solid var(--ax-line2);background:#fbf5ea;box-shadow:var(--ax-well);outline:0;font:inherit;color:var(--ax-ink)}
+.fm textarea{height:auto;min-height:100px;padding:14px 18px;border-radius:20px;resize:vertical}
+.fm select{appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%238f8272' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 18px center}
+.fm input:focus,.fm select:focus,.fm textarea:focus{border-color:var(--ax-blue);box-shadow:var(--ax-well),0 0 0 3px rgba(61,107,255,.18)}
+.fm .hint{display:block;margin:7px 0 0 4px;font-size:12px;color:var(--ax-mute)}
+.fm .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.fm .chips .chip{height:32px;padding:0 14px;border-radius:99px;border:1px solid var(--ax-line2);background:linear-gradient(180deg,#fffaf0,#efe4d1);box-shadow:var(--ax-raise-sm);font:600 12px var(--ax-font);color:var(--ax-ink2);cursor:pointer}
+.fm .chips .chip.on{background:linear-gradient(180deg,#d98250,#b5622f);color:#fff;border-color:#98501f}
+.fm .note{margin-top:20px;padding:14px 16px;border-radius:16px;background:#e9dcc4;box-shadow:var(--ax-well);font-size:13px;color:var(--ax-ink2)}
+.fm .acts{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:22px}
+.fm .err{margin:0 0 16px;padding:12px 16px;border-radius:14px;background:#fdeaee;border:1px solid #f0b9c4;color:#a42c43;font-weight:500}
+.fm .ax-btn[type=submit],.fm button.ax-btn{height:44px}
+.cc{min-height:100vh;display:grid;place-items:center;padding:24px}
+.cc .fm{width:100%;max-width:460px}
+.cc .ico{width:60px;height:60px;border-radius:20px;margin:0 auto 14px;display:grid;place-items:center;font:600 26px var(--ax-serif);color:#fff;background:linear-gradient(145deg,#d98250,#a9561f);box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 12px 20px -8px rgba(169,86,31,.7)}
+.cc h2{text-align:center;font:500 28px var(--ax-serif)!important;margin:0}
+.cc p.d{text-align:center;color:var(--ax-mute);margin:6px 0 22px}
+.cc .stack{display:grid;gap:12px}.cc .stack .ax-btn{height:48px}
+.cc .foot{margin-top:18px;text-align:center;font-size:12px;color:var(--ax-mute)}
+</style>
 </head>
-<body>
-
-<header class="topbar">
-    <a class="brand" href="{{ url_for('manage_menu') }}">DEBASA <span class="gold-text">QR</span><small>MENU MANAGER</small></a>
-    <a class="back" href="{{ url_for('manage_menu') }}">← Back to menu</a>
-</header>
-
-<main>
-    <div class="eyebrow">Menu manager</div>
-    <h1>Edit <span class="gold-text">{{ item.name }}</span></h1>
-    <p class="intro">Change the details of this dish. Guests see the update within a minute.</p>
-
-    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
-
-    <section class="card">
-        <form method="POST" action="{{ url_for('edit_menu', item_id=item.id) }}" id="menuForm">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-
-            <div class="grid">
-                <div class="field full">
-                    <label for="name">Food or drink name *</label>
-                    <input id="name" name="name" type="text" maxlength="255" placeholder="e.g. Chicken Mandi" value="{{ request.form.get('name', item.name) }}" required>
-                </div>
-
-                <div class="field">
-                    <label for="category">Category </label>
-                    <input id="category" name="category" type="text" list="categories" maxlength="100" placeholder="Choose or type" value="{{ request.form.get('category', item.category or '') }}" >
-                    <datalist id="categories">
-                        <option value="Mandi"><option value="Grill"><option value="Breakfast"><option value="Coffee"><option value="Iced Coffee">
-                        <option value="Juices"><option value="Milkshakes"><option value="Smoothies"><option value="Mocktails"><option value="Lemonades">
-                        <option value="Fruit Chillers"><option value="Burgers"><option value="Pizzas"><option value="Pastas"><option value="Salads">
-                        <option value="Specials"><option value="Snacks"><option value="Accompaniments"><option value="Seafood"><option value="Biryani">
-                        <option value="Cakes"><option value="Ice Cream"><option value="Kids Menu"><option value="Soft drinks">
-                    </datalist>
-                    <span class="hint">Pick one so the category buttons on the menu find it.</span>
-                </div>
-
-                <div class="field">
-                    <label for="price">Price (KSh) *</label>
-                    <input id="price" name="price" type="number" min="0.01" max="99999999.99" step="0.01" placeholder="e.g. 1200" value="{{ request.form.get('price', item.price) }}" required>
-                </div>
-
-                <div class="field full">
-                    <label for="description">Description</label>
-                    <textarea id="description" name="description" placeholder="What makes it special? Keep it short and tasty.">{{ request.form.get('description', item.description or '') }}</textarea>
-                </div>
-
-                <div class="field full">
-                    <label for="image">Photo</label>
-                    <div class="photo-row">
-                        <div class="preview" id="preview">No photo</div>
-                        <input id="image" name="image" type="text" maxlength="255" placeholder="Choose a photo from GitHub" value="{{ request.form.get('image', item.image or '') }}" autocomplete="off">
-                        <div class="photo-btns">
-                            {% if upload_enabled %}<button type="button" class="btn primary" id="uploadBtn">Upload new photo</button>{% endif %}
-                            <button type="button" class="btn" id="openPicker">Choose existing</button>
-                        </div>
-                    </div>
-                    {% if upload_enabled %}
-                    <input type="file" id="photoFile" accept="image/*" hidden>
-                    <div class="status" id="uploadStatus" role="status"></div>
-                    <span class="hint">Upload a photo from your phone or computer. It is made smaller and saved to your GitHub photo folder automatically. Or choose a photo that is already there.</span>
-                    {% else %}
-                    <span class="hint">Photos come from your GitHub image folder. Choose one that is already there.</span>
-                    {% endif %}
-                </div>
-            </div>
-
-            <div class="actions">
-                <a class="btn" href="{{ url_for('manage_menu') }}">Cancel</a>
-                <button class="btn primary" type="submit" id="submitBtn">Save changes →</button>
-            </div>
-        </form>
-    </section>
-</main>
-
-<!-- ===== photo picker ===== -->
-<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Choose a photo">
-    <div class="sheet">
-        <div class="sheet-head">
-            <h3>Your photos</h3>
-            <input type="text" id="search" placeholder="Search photos..." autocomplete="off">
-            <button type="button" class="btn" id="refresh" title="Load the newest photos from GitHub">Refresh</button>
-            <button type="button" class="x" id="closePicker" aria-label="Close">✕</button>
-        </div>
-        <div class="sheet-body">
-            <p class="count" id="count"></p>
-            <div class="photos" id="photos"></div>
-            <div class="state" id="state" hidden></div>
-        </div>
-    </div>
+<body class="ax">
+<main class="cc"><div class="fm"><section class="ax-card ax-in"><div class="ico">&#9998;</div><h2>Edit dish</h2><p class="d">Update the name or price for this item.</p>{% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+<form action="/edit_menu/{{ item.id }}" method="POST"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div style="display:grid;gap:16px">
+<div><label class="l" for="name">Dish name</label><input type="text" id="name" name="name" value="{{ item.name }}" required></div>
+<div><label class="l" for="price">Price (KSh)</label><input type="number" step="0.01" id="price" name="price" value="{{ item.price }}" required></div>
 </div>
+<div class="acts"><a href="/manage_menu" class="ax-btn">Cancel</a><button type="submit" class="ax-btn pri">Save changes</button></div></form></section></div></main>
 
-<script>
-(function () {
-    "use strict";
-
-    var BASE = {{ photo_base|tojson }};
-    var input = document.getElementById("image");
-    var preview = document.getElementById("preview");
-    var modal = document.getElementById("modal");
-    var grid = document.getElementById("photos");
-    var state = document.getElementById("state");
-    var count = document.getElementById("count");
-    var search = document.getElementById("search");
-    var names = null;
-
-    function urlFor(v) {
-        v = (v || "").trim();
-        if (!v) return "";
-        return /^https?:\/\//i.test(v) ? v : BASE + encodeURI(v);
-    }
-
-    function updatePreview() {
-        var u = urlFor(input.value);
-        preview.innerHTML = "";
-        if (!u) { preview.textContent = "No photo"; return; }
-        var img = new Image();
-        img.alt = "";
-        img.onerror = function () { preview.textContent = "Not found"; };
-        img.src = u;
-        preview.appendChild(img);
-    }
-    input.addEventListener("input", updatePreview);
-    updatePreview();
-
-    function show(list) {
-        var q = search.value.trim().toLowerCase();
-        var shown = list.filter(function (n) { return !q || n.toLowerCase().indexOf(q) !== -1; });
-        grid.innerHTML = "";
-        state.hidden = shown.length > 0;
-        if (!shown.length) state.textContent = q ? "No photo matches “" + search.value + "”." : "No photos found in your GitHub image folder.";
-        count.textContent = shown.length + " of " + list.length + " photos";
-        shown.forEach(function (n) {
-            var b = document.createElement("button");
-            b.type = "button";
-            b.className = "pick" + (n === input.value.trim() ? " on" : "");
-            var im = document.createElement("img");
-            im.loading = "lazy"; im.decoding = "async"; im.alt = ""; im.src = BASE + encodeURI(n);
-            var sp = document.createElement("span");
-            sp.textContent = n.replace(/\.[^.]+$/, "").replace(/_/g, " ");
-            b.appendChild(im); b.appendChild(sp);
-            b.addEventListener("click", function () { input.value = n; updatePreview(); close(); });
-            grid.appendChild(b);
-        });
-    }
-
-    function load(force) {
-        state.hidden = false; state.textContent = "Loading photos from GitHub…";
-        grid.innerHTML = ""; count.textContent = "";
-        fetch("{{ url_for('admin_photo_list') }}" + (force ? "?refresh=1" : ""), { credentials: "same-origin" })
-            .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-            .then(function (d) { names = d.names || []; show(names); })
-            .catch(function () {
-                state.hidden = false;
-                state.textContent = "Could not load the photo list. You can still type the photo's file name in the box.";
-            });
-    }
-
-    function open() { modal.classList.add("open"); document.body.style.overflow = "hidden"; if (names === null) load(false); else show(names); setTimeout(function () { search.focus(); }, 50); }
-    function close() { modal.classList.remove("open"); document.body.style.overflow = ""; }
-
-    document.getElementById("openPicker").addEventListener("click", open);
-    document.getElementById("closePicker").addEventListener("click", close);
-    document.getElementById("refresh").addEventListener("click", function () { load(true); });
-    search.addEventListener("input", function () { if (names) show(names); });
-    modal.addEventListener("click", function (e) { if (e.target === modal) close(); });
-    document.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
-
-    var form = document.getElementById("menuForm"), btn = document.getElementById("submitBtn");
-    var uploading = false;
-    form.addEventListener("submit", function (e) {
-        if (uploading) { e.preventDefault(); return; }
-        btn.disabled = true; btn.textContent = "Saving…";
-    });
-
-    /* ---- upload a new photo straight to GitHub ---- */
-    var uploadBtn = document.getElementById("uploadBtn");
-    var fileInput = document.getElementById("photoFile");
-    var statusEl = document.getElementById("uploadStatus");
-
-    function setStatus(text, kind) { statusEl.textContent = text; statusEl.className = "status " + (kind || ""); }
-
-    function shrink(file, max, cb) {          /* smaller upload on mobile data */
-        var url = URL.createObjectURL(file), im = new Image();
-        im.onload = function () {
-            var s = Math.min(1, max / Math.max(im.width, im.height));
-            var c = document.createElement("canvas");
-            c.width = Math.round(im.width * s); c.height = Math.round(im.height * s);
-            c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
-            c.toBlob(function (blob) { URL.revokeObjectURL(url); cb(blob || file); }, "image/jpeg", 0.88);
-        };
-        im.onerror = function () { URL.revokeObjectURL(url); cb(file); };
-        im.src = url;
-    }
-
-    if (uploadBtn && fileInput) {
-        uploadBtn.addEventListener("click", function () { if (!uploading) fileInput.click(); });
-        fileInput.addEventListener("change", function () {
-            var file = fileInput.files && fileInput.files[0];
-            if (!file) return;
-            uploading = true; uploadBtn.disabled = true; btn.disabled = true;
-            setStatus("Preparing photo…", "busy");
-
-            shrink(file, 1600, function (blob) {
-                var local = URL.createObjectURL(blob);
-                preview.innerHTML = ""; var pi = new Image(); pi.alt = ""; pi.src = local; preview.appendChild(pi);
-
-                var fd = new FormData();
-                fd.append("photo", blob, "photo.jpg");
-                fd.append("dish", document.getElementById("name").value || file.name.replace(/\.[^.]+$/, ""));
-                setStatus("Uploading to GitHub… this can take a few seconds.", "busy");
-
-                fetch("{{ url_for('admin_upload_photo') }}", {
-                    method: "POST", body: fd, credentials: "same-origin",
-                    headers: { "X-CSRFToken": form.querySelector("[name=csrf_token]").value }
-                })
-                .then(function (r) { return r.json().catch(function () { return { ok: false, error: "Unexpected answer from the server." }; }); })
-                .then(function (d) {
-                    if (d.ok) {
-                        input.value = d.name; names = null;
-                        setStatus("✓ Saved to GitHub as " + d.name + " (" + d.kb + " KB). Now save this dish.", "ok");
-                    } else {
-                        updatePreview();
-                        setStatus(d.error || "Upload failed.", "bad");
-                    }
-                })
-                .catch(function () { updatePreview(); setStatus("Could not reach the server. Check your internet and try again.", "bad"); })
-                .then(function () { uploading = false; uploadBtn.disabled = false; btn.disabled = false; fileInput.value = ""; });
-            });
-        });
-    }
-})();
-</script>
 </body>
 </html>

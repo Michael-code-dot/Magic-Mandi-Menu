@@ -27,7 +27,7 @@ from flask import (
 from flask_wtf import CSRFProtect
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 import mysql.connector
 from mysql.connector import pooling
 
@@ -296,6 +296,7 @@ def init_db():
     _col("debasa_subscription", "portal_token", "VARCHAR(40) NOT NULL DEFAULT ''")
     _col("debasa_qr_settings", "google_review_url", "VARCHAR(500) NOT NULL DEFAULT ''")
     _col("restaurants", "google_review_url", "VARCHAR(500) NOT NULL DEFAULT ''")
+    _col("restaurants", "admin_pass_hash", "VARCHAR(255) NOT NULL DEFAULT ''")
     _col("debasa_subscription", "restaurant_id", "INT NOT NULL DEFAULT 0")
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS tenant_scans (
@@ -1236,43 +1237,44 @@ def feedback_remove():
 
 _LIVE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Live menu controls</title>
-<style>
-:root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#020204;color:#eaf2ff;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 60px}
-.wrap{max-width:640px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#5ef2ff}.sub{color:#8b94a8;margin:0 0 18px;font-size:13.5px}
-.card{border:1px solid rgba(94,242,255,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
-h2{font-size:16px;margin:0 0 10px}label{display:block;font-size:12.5px;color:#8b94a8;margin:10px 0 4px}
-input[type=text]{width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;color:#fff;font:inherit}
-.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-button{padding:11px 16px;border-radius:999px;border:1px solid #5ef2ff;background:#5ef2ff;color:#03121c;font:inherit;font-weight:800;cursor:pointer}
-button.ghost{background:transparent;color:#5ef2ff}
-.sw{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.07)}
-.sw:last-child{border:0}.nm{min-width:0}.nm b{display:block;font-weight:700;overflow:hidden;text-overflow:ellipsis}.nm small{color:#8b94a8}
-.sw{flex-wrap:wrap}.nm{flex:1 1 100%}
-.pair{display:flex;gap:10px;flex:1 1 100%;margin-top:6px}
-.tg{flex:1;min-height:52px;padding:0 6px;font-size:15px;border-radius:14px;background:transparent;color:#8a8472;border:2px solid rgba(255,255,255,.14);-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+{% include '_admin_theme.html' %}<style>
+.wrap{max-width:760px}
+body.ax .wrap h1{font:600 clamp(24px,3vw,32px)/1.1 var(--ax-font);letter-spacing:-.6px;margin:0 0 4px}
+.sub{color:var(--ax-mute);margin:0 0 18px;font-size:13.5px}.wrap a{color:var(--ax-blue)}
+.card{background:linear-gradient(180deg,var(--ax-card),var(--ax-card2));border:1px solid var(--ax-line);border-radius:22px;padding:20px;margin-bottom:18px;box-shadow:var(--ax-raise)}
+h2{font:600 16px var(--ax-font);margin:0 0 12px}
+label{display:block;font:500 11px var(--ax-mono);letter-spacing:.8px;text-transform:uppercase;color:var(--ax-mute);margin:12px 0 6px}
+input[type=text]{width:100%;padding:0 16px;height:44px;border-radius:99px;border:1px solid var(--ax-line2);background:#fbfaf6;box-shadow:var(--ax-well);font:inherit;color:var(--ax-ink);outline:0}
+input[type=text]:focus{border-color:var(--ax-blue);box-shadow:var(--ax-well),0 0 0 3px rgba(61,107,255,.18)}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+button{display:inline-flex;align-items:center;justify-content:center;height:42px;padding:0 20px;border-radius:99px;border:1px solid #98501f;background:linear-gradient(180deg,#d98250,#b5622f);color:#fff;font:600 13.5px var(--ax-font);cursor:pointer;box-shadow:0 1px 0 rgba(255,255,255,.2) inset,0 8px 16px -8px rgba(0,0,0,.6);transition:transform .15s}
+button:active{transform:translateY(1px)}
+button.ghost{background:linear-gradient(180deg,#fff,#ece8de);color:var(--ax-ink);border-color:var(--ax-line2);box-shadow:var(--ax-raise-sm)}
+.sw{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 0;border-bottom:1px solid var(--ax-line)}
+.sw:last-child{border:0}.nm{min-width:0;flex:1 1 100%;position:relative}.nm b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis}.nm small{color:var(--ax-mute)}
+.pair{display:flex;gap:10px;flex:1 1 100%;margin-top:6px;padding:4px;border-radius:99px;background:#e2ded3;box-shadow:var(--ax-well)}
+.tg{flex:1;height:44px;padding:0 6px;font-size:14.5px;border-radius:99px;background:transparent;color:var(--ax-ink2);border:0;box-shadow:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 .tg:active{transform:scale(.97)}
-.tg.on.yes{background:#1fbf6a;border-color:#1fbf6a;color:#03170c}
-.tg.on.no{background:#e5484d;border-color:#e5484d;color:#fff}
-.sw.isoff .nm b{color:#ff9a9a}
-.chips{display:flex;gap:8px;margin:10px 0 4px}.chip{flex:1;min-height:44px;font-size:14px;background:transparent;color:#5ef2ff}.chip.on{background:#5ef2ff;color:#03121c}
-.bar{position:sticky;top:0;z-index:5;background:#0b0907;padding:8px 0 4px}
-.cats{display:flex;gap:8px;overflow-x:auto;padding:6px 0 8px;scrollbar-width:none}.cats::-webkit-scrollbar{display:none}
-.cat{flex:0 0 auto;min-height:40px;padding:0 16px;font-size:13.5px;background:transparent;color:#b4bdd2;border:1px solid rgba(255,255,255,.18)}.cat.on{background:#fff;color:#111;border-color:#fff}
-.sw{padding:14px 0}.tg{font-size:16px;letter-spacing:.2px}.tg.on.yes{box-shadow:0 6px 20px -6px rgba(31,191,106,.7)}.tg.on.no{box-shadow:0 6px 20px -6px rgba(229,72,77,.7)}
-.msg{position:fixed;left:50%;top:14px;z-index:99;transform:translate(-50%,-14px);max-width:90vw;text-align:center;background:#111;border:2px solid #5ef2ff;border-radius:16px;padding:14px 22px;font-size:16px;font-weight:800;box-shadow:0 14px 40px rgba(0,0,0,.7);opacity:0;transition:.22s;pointer-events:none}.msg.show{opacity:1;transform:translate(-50%,0)}.msg.ok{border-color:#1fbf6a;color:#7dffb2}.msg.bad{border-color:#e5484d;color:#ff9a9a}
-.nm{position:relative}.st{position:absolute;right:0;top:2px;font-style:normal;font-size:13.5px;font-weight:800}
-@keyframes fl{0%{background:var(--fc)}100%{background:transparent}}.sw.fy{--fc:rgba(31,191,106,.28);animation:fl .9s ease-out}.sw.fn{--fc:rgba(229,72,77,.3);animation:fl .9s ease-out}
-button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!important;border-color:#1fbf6a!important;color:#03170c!important}
-.dd{position:relative}.dd-btn{width:100%;display:flex;align-items:center;gap:12px;min-height:60px;padding:6px 12px;border-radius:14px;background:#000;color:#fff;border:1px solid rgba(255,255,255,.25);font-weight:700;text-align:left}
-.dd-ph{flex:0 0 46px;width:46px;height:46px;border-radius:12px;background:#1a1510;overflow:hidden;display:block}.dd-ph img{width:100%;height:100%;object-fit:cover;display:block}
-.dd-tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px}.dd-ar{color:#5ef2ff}
-.dd-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;background:#0e0b08;border:1px solid rgba(94,242,255,.5);border-radius:16px;padding:10px;box-shadow:0 20px 50px rgba(0,0,0,.7)}.dd.open .dd-pop{display:block}
+.tg.on.yes{background:linear-gradient(180deg,#34b27c,#1c8458);color:#fff;box-shadow:0 1px 0 rgba(255,255,255,.3) inset,0 6px 14px -6px rgba(28,132,88,.7)}
+.tg.on.no{background:linear-gradient(180deg,#e8566e,#c13852);color:#fff;box-shadow:0 1px 0 rgba(255,255,255,.3) inset,0 6px 14px -6px rgba(193,56,82,.7)}
+.sw.isoff .nm b{color:var(--ax-bad)}
+.chips{display:flex;gap:8px;margin:10px 0 4px}.chip{flex:1;height:42px}.chip.on{background:linear-gradient(180deg,#d98250,#b5622f);color:#fff}.chip:not(.on){background:linear-gradient(180deg,#fff,#ece8de);color:var(--ax-ink);border-color:var(--ax-line2);box-shadow:var(--ax-raise-sm)}
+.bar{position:sticky;top:0;z-index:5;background:#f4f2ea;border-radius:16px;padding:8px 0 4px}
+.cats{display:flex;gap:8px;overflow-x:auto;padding:8px 2px 10px;scrollbar-width:none}.cats::-webkit-scrollbar{display:none}
+.cat{flex:0 0 auto;height:36px;padding:0 16px;font-size:13px;background:linear-gradient(180deg,#fff,#ece8de);color:var(--ax-ink2);border:1px solid var(--ax-line2);box-shadow:var(--ax-raise-sm)}.cat.on{background:linear-gradient(180deg,#d98250,#b5622f);color:#fff;border-color:#98501f}
+.msg{position:fixed;left:50%;top:14px;z-index:99;transform:translate(-50%,-14px);opacity:0;pointer-events:none;transition:.25s;max-width:90vw;text-align:center;background:var(--ax-dark);color:#fff;border-radius:99px;padding:12px 24px;font-size:15px;font-weight:600;box-shadow:0 14px 40px rgba(0,0,0,.4)}.msg.show{opacity:1;transform:translate(-50%,0)}.msg.ok{border-left:0;box-shadow:0 0 0 2px #34b27c,0 14px 40px rgba(0,0,0,.4)}.msg.bad{box-shadow:0 0 0 2px #e8566e,0 14px 40px rgba(0,0,0,.4)}
+.st{position:absolute;right:0;top:2px;font-style:normal;font-size:13px;font-weight:700}
+@keyframes fl{0%{background:var(--fc)}100%{background:transparent}}.sw.fy{--fc:rgba(35,146,95,.2);animation:fl .9s ease-out}.sw.fn{--fc:rgba(209,64,90,.2);animation:fl .9s ease-out}
+button.busy{opacity:.7;pointer-events:none}button.done{background:linear-gradient(180deg,#34b27c,#1c8458)!important;border-color:#157049!important;color:#fff!important}
+.dd{position:relative}.dd-btn{width:100%;display:flex;align-items:center;gap:12px;height:auto;min-height:62px;padding:6px 14px;border-radius:20px;background:#fbfaf6;color:var(--ax-ink);border:1px solid var(--ax-line2);box-shadow:var(--ax-well);font-weight:600;text-align:left}
+.dd-ph{flex:0 0 46px;width:46px;height:46px;border-radius:12px;background:#e2ded3;overflow:hidden;display:block}.dd-ph img{width:100%;height:100%;object-fit:cover;display:block}
+.dd-tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15.5px}.dd-ar{color:var(--ax-mute)}
+.dd-pop{display:none;position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;background:var(--ax-card);border:1px solid var(--ax-line2);border-radius:20px;padding:12px;box-shadow:0 24px 50px -14px rgba(60,50,30,.5)}.dd.open .dd-pop{display:block}
 .dd-list{max-height:52vh;overflow-y:auto;margin-top:8px;-webkit-overflow-scrolling:touch}
-.dd-it{width:100%;display:flex;align-items:center;gap:12px;padding:8px;margin:0;border:0;border-radius:12px;background:transparent;color:#fff;text-align:left;font-weight:400}.dd-it:active,.dd-it:hover{background:rgba(94,242,255,.14)}
-.dd-nm{min-width:0}.dd-nm b{display:block;font-size:15.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis}.dd-nm small{color:#8b94a8}
-.chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:20px;height:20px}
-</style></head><body><div class="wrap">
+.dd-it{width:100%;display:flex;align-items:center;justify-content:flex-start;height:auto;gap:12px;padding:8px;margin:0;border:0;border-radius:14px;background:transparent;color:var(--ax-ink);text-align:left;font-weight:400;box-shadow:none}.dd-it:hover,.dd-it:active{background:rgba(255,255,255,.8)}
+.dd-nm{min-width:0}.dd-nm b{display:block;font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis}.dd-nm small{color:var(--ax-mute)}
+.chk{display:flex;align-items:center;gap:10px;margin-top:14px}.chk input{width:20px;height:20px;accent-color:#1c1b19}.chk label{margin:0!important;text-transform:none!important;letter-spacing:0!important;font:500 14px var(--ax-font)!important;color:var(--ax-ink)!important}
+</style></head><body class="ax"><div class="ax-app"{% if not owner %} style="display:block"{% endif %}>{% if owner %}{% set active='live' %}{% include '_admin_rail.html' %}{% endif %}<main class="ax-main"{% if not owner %} style="padding-left:16px"{% endif %}><div class="wrap">
 <h1>Live menu controls</h1><p class="sub">Changes show on the customer menu within a few seconds.</p>
 
 <div class="card"><h2>🔥 Today's special</h2>
@@ -1284,7 +1286,7 @@ button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!import
 <input type="hidden" id="spT" value="{{ sp.title }}"><input type="hidden" id="spI" value="{{ sp.image or '' }}">
 <label>Short details (optional)</label><input type="text" id="spD" maxlength="200" value="{{ sp.details }}" placeholder="e.g. Serves 3, with salad and drink">
 <label>Price (optional)</label><input type="text" id="spP" maxlength="30" value="{{ sp.price }}" placeholder="e.g. KSh 2,500">
-<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA" style="margin:0;color:#eaf2ff">Show it on the menu</label></div>
+<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA">Show it on the menu</label></div>
 <div class="row"><button id="spSave" type="button">Save special</button><button id="spOff" type="button" class="ghost">Remove banner</button></div></div>
 
 <div class="card"><h2>Available or not</h2><p class="sub" style="margin-top:0">Tap <b>Not available</b> when a dish is finished. It shows greyed out on the menu. Tap <b>Available</b> to bring it back.</p>
@@ -1293,12 +1295,12 @@ button.busy{opacity:.7;pointer-events:none}button.done{background:#1fbf6a!import
 <div class="cats"><button type="button" class="cat on" data-c="">All dishes</button>{% for c in dishes|map(attribute='category')|unique|list %}<button type="button" class="cat" data-c="{{ c|lower }}">{{ c }}</button>{% endfor %}</div></div>
 <div id="list">{% for d in dishes %}<div class="sw{% if d.sold_out %} isoff{% endif %}" data-c="{{ d.category|lower }}" data-n="{{ (d.name ~ ' ' ~ d.category)|lower }}" data-off="{{ 1 if d.sold_out else 0 }}"><div class="nm"><b>{{ d.name }}</b><small>{{ d.category }}</small><em class="st"></em></div><div class="pair"><button type="button" class="tg yes{% if not d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="0">Available</button><button type="button" class="tg no{% if d.sold_out %} on{% endif %}" data-id="{{ d.id }}" data-v="1">Not available</button></div></div>{% endfor %}</div>
 <div class="row"><button type="button" id="allOn" class="ghost" style="width:100%;min-height:48px">Make every dish available again</button></div></div></div>
-<p class="sub"><a href="/manage_menu" style="color:#5ef2ff">Edit menu</a>{% if owner %} · <a href="/debasa-admin/analytics" style="color:#5ef2ff">Analytics</a>{% endif %} · <a href="{{ '/debasa-admin/report' if owner else '/admin/report' }}" style="color:#5ef2ff">Report</a></p>
-</div><div class="msg" id="msg"></div>
+<p class="sub"><a href="/manage_menu" >Edit menu</a>{% if owner %} · <a href="/debasa-admin/analytics" >Analytics</a>{% endif %} · <a href="{{ '/debasa-admin/report' if owner else '/admin/report' }}" >Report</a></p>
+</div></main></div><div class="msg" id="msg"></div>
 <script>
 var CSRF={{ csrf_token()|tojson }};
 function say(t,ok){var m=document.getElementById("msg");m.textContent=t;m.className="msg show "+(ok===false?"bad":"ok");clearTimeout(say.t);say.t=setTimeout(function(){m.classList.remove("show")},2400)}
-function st(r,t,c){var e=r.querySelector(".st");e.textContent=t;e.style.color=c;clearTimeout(e._t);if(c!=="#5ef2ff")e._t=setTimeout(function(){e.textContent=""},2200)}
+function st(r,t,c){var e=r.querySelector(".st");e.textContent=t;e.style.color=c;clearTimeout(e._t);if(c!=="#6b6b75")e._t=setTimeout(function(){e.textContent=""},2200)}
 function flash(r,c){r.classList.remove("fy","fn");void r.offsetWidth;r.classList.add(c)}
 function btnBusy(b,txt,fn){var o=b.textContent;b.textContent=txt;b.classList.add("busy");return function(ok,after){b.classList.remove("busy");b.textContent=ok?"\u2713 "+after:o;if(ok){b.classList.add("done");setTimeout(function(){b.classList.remove("done");b.textContent=o},1600)}}}
 function post(url,body){return fetch(url,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(body)}).then(function(r){return r.json()})}
@@ -1320,9 +1322,9 @@ function apply(){var v=q.value.toLowerCase();document.querySelectorAll("#list .s
 function setRow(r,off){r.dataset.off=off?"1":"0";r.classList.toggle("isoff",off);r.querySelector(".yes").classList.toggle("on",!off);r.querySelector(".no").classList.toggle("on",off);count();apply()}
 document.getElementById("list").addEventListener("click",function(e){var b=e.target.closest(".tg");if(!b)return;var r=b.closest(".sw"),off=b.dataset.v==="1";
  if((r.dataset.off==="1")===off)return;
- setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);st(r,"Saving...","#5ef2ff");
+ setRow(r,off);if(navigator.vibrate)navigator.vibrate(15);st(r,"Saving...","#6b6b75");
  var body={id:+b.dataset.id,sold_out:off};
- post("/debasa-admin/live/soldout",body).catch(function(){return post("/debasa-admin/live/soldout",body)}).then(function(j){if(!j.ok){setRow(r,!off);st(r,"\u2715 Not saved","#ff9a9a");flash(r,"fn");say("Could not save, try again",false);return}st(r,"\u2713 Saved","#7dffb2");flash(r,off?"fn":"fy");say(off?"\u2713 Marked NOT available":"\u2713 Available again",true)}).catch(function(){setRow(r,!off);st(r,"\u2715 Not saved","#ff9a9a");flash(r,"fn");say("No connection",false)})});
+ post("/debasa-admin/live/soldout",body).catch(function(){return post("/debasa-admin/live/soldout",body)}).then(function(j){if(!j.ok){setRow(r,!off);st(r,"\u2715 Not saved","#c13852");flash(r,"fn");say("Could not save, try again",false);return}st(r,"\u2713 Saved","#1c8458");flash(r,off?"fn":"fy");say(off?"\u2713 Marked NOT available":"\u2713 Available again",true)}).catch(function(){setRow(r,!off);st(r,"\u2715 Not saved","#c13852");flash(r,"fn");say("No connection",false)})});
 q.oninput=apply;
 document.querySelectorAll(".tg2").forEach(function(c){c.onclick=function(){filt=c.dataset.f;document.querySelectorAll(".tg2").forEach(function(x){x.classList.toggle("on",x===c)});apply()}});
 allOn.onclick=function(){if(!confirm("Make every dish available again?"))return;var end=btnBusy(allOn,"Saving...");post("/debasa-admin/live/soldout-all",{}).then(function(j){if(!j.ok){end(false);say("Could not save",false);return}end(true,"Done");document.querySelectorAll("#list .sw").forEach(function(r){setRow(r,false)});say("\u2713 All dishes available",true)}).catch(function(){end(false);say("No connection",false)})};
@@ -1711,29 +1713,35 @@ def tenant_menu(slug):
     return response
 
 
-_REST_STYLE = r"""<style>
-:root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#020204;color:#eaf2ff;font:15px/1.5 system-ui,Segoe UI,Roboto,sans-serif;padding:18px 16px 70px}
-.wrap{max-width:720px;margin:auto}h1{font-size:22px;margin:0 0 4px;color:#5ef2ff}h2{font-size:16px;margin:0 0 10px}
-.sub{color:#8b94a8;margin:0 0 16px;font-size:13.5px}a{color:#5ef2ff}
-.card{border:1px solid rgba(94,242,255,.3);border-radius:16px;padding:16px;margin-bottom:18px;background:rgba(255,255,255,.03)}
-label{display:block;font-size:12.5px;color:#8b94a8;margin:10px 0 4px}
-input[type=text],input[type=number],textarea{width:100%;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:#000;color:#fff;font:inherit}
-textarea{min-height:70px}.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
-button{padding:11px 16px;border-radius:999px;border:1px solid #5ef2ff;background:#5ef2ff;color:#03121c;font:inherit;font-weight:800;cursor:pointer}
-button.ghost{background:transparent;color:#5ef2ff}button.red{background:transparent;color:#ff9a9a;border-color:#ff9a9a}
-.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:520px){.g2{grid-template-columns:1fr}}
-.r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid rgba(255,255,255,.07)}.r:last-child{border:0}
-.r small{color:#8b94a8;display:block}.pill{font-size:12px;padding:3px 9px;border-radius:999px;border:1px solid #4dff9d;color:#4dff9d}.pill.off{border-color:#ff9a9a;color:#ff9a9a}
-details{border-bottom:1px solid rgba(255,255,255,.07);padding:8px 0}summary{cursor:pointer;display:flex;justify-content:space-between;gap:10px;font-weight:700;list-style:none}
-.msg{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#111;border:1px solid #5ef2ff;border-radius:999px;padding:10px 18px;opacity:0;transition:.25s;pointer-events:none;z-index:9}.msg.show{opacity:1}
-.chk{display:flex;align-items:center;gap:8px;margin-top:12px}.chk input{width:20px;height:20px}
-.qrs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-top:12px}.qr{background:#fff;color:#000;border-radius:12px;padding:10px;text-align:center;font-weight:800}.qr img{width:100%;height:auto}
-code{background:#000;padding:2px 6px;border-radius:6px;word-break:break-all}
-@media print{body{background:#fff}.noprint{display:none!important}.qrs{grid-template-columns:repeat(3,1fr)}}
+_REST_STYLE = r"""{% include '_admin_theme.html' %}<style>
+.wrap{max-width:900px}
+body.ax .wrap h1{font:600 clamp(24px,3vw,32px)/1.1 var(--ax-font);letter-spacing:-.6px;margin:0 0 4px;color:var(--ax-ink)}
+h2{font:600 16px var(--ax-font);margin:0 0 12px}
+.sub{color:var(--ax-mute);margin:0 0 18px;font-size:13.5px}.sub a,.wrap a:not(.ax-btn){color:var(--ax-blue)}
+.card{background:linear-gradient(180deg,var(--ax-card),var(--ax-card2));border:1px solid var(--ax-line);border-radius:22px;padding:20px;margin-bottom:18px;box-shadow:var(--ax-raise)}
+label{display:block;font:500 11px var(--ax-mono);letter-spacing:.8px;text-transform:uppercase;color:var(--ax-mute);margin:12px 0 6px}
+input[type=text],input[type=number],textarea{width:100%;padding:0 16px;height:42px;border-radius:99px;border:1px solid var(--ax-line2);background:#fbfaf6;box-shadow:var(--ax-well);font:inherit;color:var(--ax-ink);outline:0}
+textarea{min-height:84px;height:auto;padding:12px 16px;border-radius:18px}
+input:focus,textarea:focus{border-color:var(--ax-blue);box-shadow:var(--ax-well),0 0 0 3px rgba(61,107,255,.18)}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+button{display:inline-flex;align-items:center;justify-content:center;height:40px;padding:0 18px;border-radius:99px;border:1px solid #98501f;background:linear-gradient(180deg,#d98250,#b5622f);color:#fff;font:600 13px var(--ax-font);cursor:pointer;box-shadow:0 1px 0 rgba(255,255,255,.2) inset,0 8px 16px -8px rgba(0,0,0,.6);transition:transform .15s}
+button:hover{transform:translateY(-1px)}button:active{transform:translateY(1px)}
+button.ghost{background:linear-gradient(180deg,#fff,#ece8de);color:var(--ax-ink);border-color:var(--ax-line2);box-shadow:var(--ax-raise-sm)}
+button.red{background:linear-gradient(180deg,#fff,#ece8de);color:var(--ax-bad);border-color:var(--ax-line2);box-shadow:var(--ax-raise-sm)}
+button.red:hover{background:linear-gradient(180deg,#e8566e,#c13852);color:#fff}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}@media(max-width:520px){.g2{grid-template-columns:1fr}}
+.r{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 0;border-bottom:1px solid var(--ax-line)}.r:last-child{border:0}
+.r small{color:var(--ax-mute);display:block}
+.pill{display:inline-flex;align-items:center;height:24px;font:600 11.5px var(--ax-font);padding:0 11px;border-radius:99px;color:var(--ax-ok);background:#e4f4ec;border:1px solid #a9dcc3}.pill.off{color:var(--ax-bad);background:#fdeaee;border-color:#f0b9c4}
+details{border-bottom:1px solid var(--ax-line);padding:12px 0}summary{cursor:pointer;display:flex;justify-content:space-between;gap:10px;font-weight:600;list-style:none}
+.msg{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ax-dark);color:#fff;border-radius:99px;padding:11px 20px;opacity:0;transition:.25s;pointer-events:none;z-index:99;box-shadow:0 12px 24px -10px #000}.msg.show{opacity:1}
+.chk{display:flex;align-items:center;gap:10px;margin-top:14px}.chk input{width:20px;height:20px;accent-color:#1c1b19}.chk label{margin:0!important;text-transform:none!important;letter-spacing:0!important;font:500 14px var(--ax-font)!important;color:var(--ax-ink)!important}
+.qrs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin-top:14px}.qr{background:#fff;color:#000;border-radius:16px;padding:12px;text-align:center;font-weight:700;box-shadow:var(--ax-raise-sm)}.qr img{width:100%;height:auto}
+code{background:#e7e3d8;padding:2px 7px;border-radius:7px;word-break:break-all;font:12.5px var(--ax-mono)}
+@media print{body.ax{background:#fff!important}.noprint,.ax-rail{display:none!important}.ax-app{display:block}.ax-main{padding:0}.qrs{grid-template-columns:repeat(3,1fr)}}
 </style>"""
 
-_REST_LIST_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Restaurants</title>""" + _REST_STYLE + r"""</head><body><div class="wrap">
+_REST_LIST_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Restaurants</title>""" + _REST_STYLE + r"""</head><body class="ax"><div class="ax-app">{% set active='rest' %}{% include '_admin_rail.html' %}<main class="ax-main"><div class="wrap">
 <h1>Restaurants on DEBASA QR</h1><p class="sub">Each restaurant gets its own menu link. Magic Mandi stays at the main address.</p>
 <div class="card"><h2>Your restaurants</h2>
 {% for r in rows %}<div class="r"><div><b>{{ r.name }}</b><small>{{ base }}/r/{{ r.slug }}{% if r.id == 1 %} (main menu is the home page){% endif %}</small></div>
@@ -1744,7 +1752,7 @@ _REST_LIST_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"
 <div class="row"><button type="button" id="go">Create restaurant</button></div>
 <p class="sub" style="margin-top:12px">After creating, open it to add the logo, banner, dishes and QR codes.</p></div>
 <p class="sub"><a href="/debasa-admin/live">Live menu controls</a> · <a href="/debasa-admin/analytics">Analytics</a></p>
-</div><div class="msg" id="msg"></div>
+</div></main></div><div class="msg" id="msg"></div>
 <script>
 var CSRF={{ csrf_token()|tojson }};
 function say(t){var m=document.getElementById("msg");m.textContent=t;m.classList.add("show");setTimeout(function(){m.classList.remove("show")},2600)}
@@ -1752,16 +1760,21 @@ document.getElementById("go").onclick=function(){var name=document.getElementByI
 fetch("/debasa-admin/restaurants/api",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify({action:"create",name:name,phone:document.getElementById("p").value})}).then(function(r){return r.json()}).then(function(j){if(!j.ok){say(j.error||"Could not create");return}location.href="/debasa-admin/restaurants/"+j.id}).catch(function(){say("No connection")})};
 </script></body></html>"""
 
-_REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ r.name }}</title>""" + _REST_STYLE + r"""</head><body><div class="wrap">
+_REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{ r.name }}</title>""" + _REST_STYLE + r"""</head><body class="ax"><div class="ax-app">{% set active='rest' %}{% include '_admin_rail.html' %}<main class="ax-main"><div class="wrap">
 <p class="sub noprint"><a href="/debasa-admin/restaurants">← All restaurants</a></p>
 <h1>{{ r.name }}</h1><p class="sub">Menu link: <code>{{ base }}/r/{{ r.slug }}</code> · <a href="/r/{{ r.slug }}" target="_blank">Open menu</a></p>
 
+<div class="card noprint"><h2>Hotel's own admin</h2>
+<p class="sub" style="margin-bottom:8px">The hotel signs in at <code>{{ base }}/h/{{ r.slug }}/admin</code> to manage its own dishes and photos. {% if r.has_pw %}<b>A password is set.</b>{% else %}<b>No password yet, so the hotel cannot sign in.</b>{% endif %}</p>
+<label>New password (6 or more characters)</label><input type="text" id="hp" maxlength="64" autocomplete="off">
+<div class="row"><button type="button" id="hpS">Set password</button><button type="button" class="ghost" id="hpG">Make a random one</button>{% if r.has_pw %}<button type="button" class="red" id="hpR">Switch hotel login off</button>{% endif %}</div>
+<p class="sub" id="hpM" style="margin-top:10px"></p></div>
 <div class="card noprint"><h2>Details</h2>
 <label>Name</label><input type="text" id="dn" maxlength="60" value="{{ r.name }}">
 <label>WhatsApp / phone</label><input type="text" id="dp" maxlength="20" value="{{ r.phone }}">
 <label>Logo (file inside the GitHub <code>image</code> folder, e.g. <code>{{ r.slug }}/logo.png</code>)</label><input type="text" id="dl" maxlength="255" value="{{ r.logo }}">
 <label>Banner (e.g. <code>{{ r.slug }}/banner.jpg</code>, optional)</label><input type="text" id="db" maxlength="255" value="{{ r.banner }}">
-<div class="chk"><input type="checkbox" id="de" {% if r.enabled %}checked{% endif %}><label for="de" style="margin:0;color:#f3ead6">Menu is live</label></div>
+<div class="chk"><input type="checkbox" id="de" {% if r.enabled %}checked{% endif %}><label for="de">Menu is live</label></div>
 <div class="row"><button type="button" id="saveD">Save details</button></div>
 <div class="row" style="margin-top:22px;padding-top:14px;border-top:1px solid rgba(255,255,255,.1)"><button type="button" id="delR" class="ghost" style="color:#ff8a8a;border-color:#ff8a8a">Delete this restaurant</button></div></div>
 
@@ -1769,7 +1782,7 @@ _REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-
 <label>Title</label><input type="text" id="spT" maxlength="80" value="{{ sp.title }}">
 <label>Short details</label><input type="text" id="spD" maxlength="200" value="{{ sp.details }}">
 <label>Price</label><input type="text" id="spP" maxlength="30" value="{{ sp.price }}">
-<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA" style="margin:0;color:#f3ead6">Show it on the menu</label></div>
+<div class="chk"><input type="checkbox" id="spA" {% if sp.active %}checked{% endif %}><label for="spA">Show it on the menu</label></div>
 <div class="row"><button type="button" id="saveS">Save special</button></div></div>
 
 <div class="card noprint"><h2>Add a dish</h2>
@@ -1790,10 +1803,15 @@ _REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-
 <p class="sub noprint">Each QR opens the menu with the table number. Print and stick on the tables.</p>
 <div class="row noprint" style="margin-top:0"><input type="number" id="tn" min="1" max="60" value="10" style="width:90px"><button type="button" id="mk">Make QR codes</button><button type="button" class="ghost" id="pr">Print</button></div>
 <div class="qrs" id="qrs"></div></div>
-</div><div class="msg" id="msg"></div>
+</div></main></div><div class="msg" id="msg"></div>
 <script>
 var CSRF={{ csrf_token()|tojson }}, RID={{ r.id }}, BASE={{ (base ~ '/r/' ~ r.slug)|tojson }};
 function say(t){var m=document.getElementById("msg");m.textContent=t;m.classList.add("show");setTimeout(function(){m.classList.remove("show")},2600)}
+function hpApi(b){return fetch("/debasa-admin/restaurants/"+RID+"/password",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(b)}).then(function(r){return r.json()})}
+var hpM=document.getElementById("hpM");
+document.getElementById("hpS").onclick=function(){hpApi({password:document.getElementById("hp").value}).then(function(d){hpM.textContent=d.ok?"Saved. Password: "+d.password+" (send it to the hotel on WhatsApp)":d.error})};
+document.getElementById("hpG").onclick=function(){hpApi({generate:1}).then(function(d){hpM.textContent=d.ok?"New password: "+d.password+" (send it to the hotel on WhatsApp, it is shown only now)":d.error})};
+var hpR=document.getElementById("hpR");if(hpR)hpR.onclick=function(){if(confirm("Switch the hotel's own login off?"))hpApi({remove:1}).then(function(d){hpM.textContent=d.ok?"Hotel login switched off.":d.error})};
 function api(b){b.rid=RID;return fetch("/debasa-admin/restaurants/api",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(b)}).then(function(r){return r.json()})}
 function go(b,ok,reload){api(b).then(function(j){if(!j.ok){say(j.error||"Could not save");return}say(ok);if(reload)setTimeout(function(){location.reload()},500)}).catch(function(){say("No connection")})}
 function v(id){return document.getElementById(id).value}
@@ -1836,7 +1854,7 @@ def debasa_restaurant(rid):
         return redirect(url_for("debasa_restaurants"))
     cur = get_db().cursor(dictionary=True)
     try:
-        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled FROM restaurants WHERE id = %s", (rid,))
+        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled, (admin_pass_hash <> '') AS has_pw FROM restaurants WHERE id = %s", (rid,))
         r = cur.fetchone()
         if not r:
             return "Not found", 404
@@ -1945,6 +1963,299 @@ def debasa_restaurants_api():
             conn.close()
     invalidate_caches()
     return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Hotel self-service admin. Every hotel added at /debasa-admin/restaurants gets
+# its own private page at /h/<name>/admin with its own password (you set it on
+# the hotel's page). The hotel can add, edit and delete dishes, mark dishes
+# finished, set today's special and upload photos. It only ever sees its own menu.
+# ---------------------------------------------------------------------------
+_HOTEL_LOGIN_PAGE = r"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{ name }} admin</title>
+{% include '_admin_theme.html' %}
+<style>.cc{min-height:100vh;display:grid;place-items:center;padding:24px}.cc .bx{width:100%;max-width:420px}.cc .ico{width:60px;height:60px;border-radius:20px;margin:0 auto 14px;display:grid;place-items:center;font:600 26px var(--ax-serif);color:#fff;background:linear-gradient(145deg,#d98250,#a9561f);box-shadow:0 12px 20px -8px rgba(169,86,31,.7)}
+.cc h2{text-align:center;font:500 28px var(--ax-serif)!important;margin:0}.cc .d{text-align:center;color:var(--ax-mute);margin:6px 0 22px}
+.cc label{display:block;font:500 11px var(--ax-mono);letter-spacing:.8px;text-transform:uppercase;color:var(--ax-mute);margin:0 0 7px 4px}
+.cc input{width:100%;height:48px;padding:0 18px;border-radius:99px;border:1px solid var(--ax-line2);background:#fbf5ea;box-shadow:var(--ax-well);outline:0;font:inherit}
+.cc input:focus{border-color:var(--ax-blue);box-shadow:var(--ax-well),0 0 0 3px rgba(61,107,255,.18)}
+.cc .err{margin:0 0 16px;padding:12px 16px;border-radius:14px;background:#fdeaee;border:1px solid #f0b9c4;color:#a42c43;font-weight:500}</style></head>
+<body class="ax"><main class="cc"><div class="bx"><section class="ax-card ax-in" style="padding:30px">
+<div class="ico">{{ name[:1]|upper }}</div><h2>{{ name }}</h2><p class="d">Menu admin sign in</p>
+{% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+<form method="POST"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus>
+<button class="ax-btn pri" type="submit" style="width:100%;height:48px;margin-top:16px">Sign in</button></form>
+<p style="text-align:center;margin-top:18px;font-size:12px;color:var(--ax-mute)">Powered by DEBASA QR</p>
+</section></div></main></body></html>"""
+
+_HOTEL_ADMIN_PAGE = r"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>{{ r.name }} menu admin</title>
+{% include '_admin_theme.html' %}
+<style>
+.hw{max-width:860px;margin:0 auto;padding:22px 16px 90px}
+.hw .top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:20px}
+.hw .top h1{font:500 clamp(26px,5vw,36px) var(--ax-serif);margin:0;letter-spacing:-.4px}.hw .top p{margin:2px 0 0;color:var(--ax-mute);font-size:13px}.hw .sp{flex:1}
+.hw .ax-card{margin-bottom:16px;padding:20px}.hw h2{font:500 20px var(--ax-serif)!important;margin:0 0 12px}
+.hw label.l,.md label.l{display:block;font:500 11px var(--ax-mono);letter-spacing:.8px;text-transform:uppercase;color:var(--ax-mute);margin:12px 0 6px 4px}
+.hw input[type=text],.hw input[type=number],.hw input[type=search],.hw select,.hw textarea,.md input[type=text],.md input[type=number],.md textarea{width:100%;height:44px;padding:0 16px;border-radius:99px;border:1px solid var(--ax-line2);background:#fbf5ea;box-shadow:var(--ax-well);outline:0;font:inherit;color:var(--ax-ink)}
+.hw textarea,.md textarea{height:auto;min-height:80px;padding:12px 16px;border-radius:18px}
+.hw input:focus,.hw select:focus,.hw textarea:focus,.md input:focus,.md textarea:focus{border-color:var(--ax-blue);box-shadow:var(--ax-well),0 0 0 3px rgba(61,107,255,.18)}
+.dr{display:flex;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--ax-line);flex-wrap:wrap}
+.dr:first-child{border-top:0}
+.dr .im{width:56px;height:56px;border-radius:14px;background:#e3d6bf;box-shadow:var(--ax-well);overflow:hidden;flex:none;display:grid;place-items:center;font-size:10px;color:var(--ax-mute)}.dr .im img{width:100%;height:100%;object-fit:cover}
+.dr .in{flex:1;min-width:150px}.dr .in b{display:block}.dr .in small{color:var(--ax-mute)}
+.dr.fin .in b{color:var(--ax-bad);text-decoration:line-through}
+.dr .ac{display:flex;gap:8px;flex-wrap:wrap}
+.ctg{font:600 11px var(--ax-mono);letter-spacing:1px;text-transform:uppercase;color:var(--ax-accent);margin:18px 0 2px}
+.pair{display:flex;padding:3px;border-radius:99px;background:#e3d6bf;box-shadow:var(--ax-well)}
+.pair button{height:34px;padding:0 13px;border:0;border-radius:99px;background:transparent;font:600 12px var(--ax-font);color:var(--ax-ink2);cursor:pointer}
+.pair .on.y{background:linear-gradient(180deg,#34b27c,#1c8458);color:#fff}.pair .on.n{background:linear-gradient(180deg,#e8566e,#c13852);color:#fff}
+.md{position:fixed;inset:0;z-index:100;background:rgba(42,33,24,.55);display:none;align-items:flex-end;justify-content:center;padding:0}
+.md.open{display:flex}.md .bx{width:100%;max-width:560px;max-height:92vh;overflow:auto;background:linear-gradient(180deg,var(--ax-card),var(--ax-card2));border-radius:26px 26px 0 0;padding:22px;box-shadow:0 -20px 60px -20px #000}
+@media(min-width:700px){.md{align-items:center;padding:16px}.md .bx{border-radius:26px}}
+.msg{position:fixed;left:50%;top:14px;z-index:200;transform:translate(-50%,-14px);opacity:0;pointer-events:none;transition:.25s;background:var(--ax-dark);color:#fff;border-radius:99px;padding:11px 22px;font-weight:600;max-width:90vw;text-align:center}.msg.show{opacity:1;transform:translate(-50%,0)}
+.ph{display:flex;gap:12px;align-items:center}.ph .pv{width:76px;height:76px;border-radius:16px;background:#e3d6bf;box-shadow:var(--ax-well);overflow:hidden;display:grid;place-items:center;font-size:11px;color:var(--ax-mute);flex:none}.ph .pv img{width:100%;height:100%;object-fit:cover}
+.hint{font-size:12.5px;color:var(--ax-mute);margin:6px 4px 0}
+</style></head><body class="ax"><div class="hw">
+<div class="top"><div><h1>{{ r.name }}</h1><p>Menu admin</p></div><span class="sp"></span>
+<a class="ax-btn" href="/r/{{ r.slug }}" target="_blank" rel="noopener">View menu</a>
+<form method="POST" action="/h/{{ r.slug }}/admin/logout" style="display:contents"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="ax-btn danger" type="submit">Log out</button></form></div>
+
+<section class="ax-card"><h2>🔥 Today's special</h2>
+<label class="l">Title</label><input type="text" id="spT" maxlength="80" value="{{ sp.title }}" placeholder="e.g. Chicken Mandi">
+<label class="l">Short details (optional)</label><input type="text" id="spD" maxlength="200" value="{{ sp.details }}">
+<label class="l">Price (optional)</label><input type="text" id="spP" maxlength="30" value="{{ sp.price }}" placeholder="e.g. KSh 700">
+<div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap"><label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" id="spA" style="width:20px;height:20px;accent-color:#b5622f" {% if sp.active %}checked{% endif %}> Show it on the menu</label><span class="sp" style="flex:1"></span><button class="ax-btn pri" id="spS" type="button">Save special</button></div></section>
+
+<section class="ax-card"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px"><h2 style="margin:0">Dishes <span style="color:var(--ax-mute);font-size:15px">({{ dishes|length }})</span></h2><span style="flex:1"></span><button class="ax-btn pri" id="addB" type="button">+ Add dish</button></div>
+<input type="search" id="q" placeholder="Search dishes" style="margin:10px 0 4px">
+<p class="hint">Tap <b>Finished</b> when a dish runs out. It shows greyed out on the menu. Tap <b>Available</b> to bring it back.</p>
+<div id="list">
+{% set ns = namespace(c='') %}{% for d in dishes %}{% if (d.category or 'Menu') != ns.c %}{% set ns.c = (d.category or 'Menu') %}<div class="ctg">{{ ns.c }}</div>{% endif %}
+<div class="dr {% if d.sold_out %}fin{% endif %}" data-id="{{ d.id }}" data-s="{{ (d.name ~ ' ' ~ (d.category or ''))|lower }}">
+ <div class="im">{% if d.image %}<img loading="lazy" alt="" src="{{ imgurl(d.image) }}">{% else %}No photo{% endif %}</div>
+ <div class="in"><b>{{ d.name }}</b><small>KSh {{ '{:,.0f}'.format(d.price) }}</small></div>
+ <div class="pair"><button type="button" class="y {% if not d.sold_out %}on{% endif %}" data-f="0">Available</button><button type="button" class="n {% if d.sold_out %}on{% endif %}" data-f="1">Finished</button></div>
+ <div class="ac"><button class="ax-btn sm ed" type="button">Edit</button><button class="ax-btn sm danger dl" type="button">Delete</button></div>
+</div>{% else %}<div class="ax-empty">No dishes yet. Tap <b>+ Add dish</b>.</div>{% endfor %}
+</div></section>
+<p style="text-align:center;font-size:12px;color:var(--ax-mute)">Powered by DEBASA QR · Need help? {{ contact }}</p></div>
+
+<div class="md" id="md"><div class="bx"><h2 id="mt" style="font:500 24px var(--ax-serif)!important;margin:0 0 6px">Add dish</h2>
+<label class="l">Dish name</label><input type="text" id="mn" maxlength="120">
+<label class="l">Category</label><input type="text" id="mc" list="cl" maxlength="60" placeholder="e.g. Mains, Drinks"><datalist id="cl">{% for c in cats %}<option value="{{ c }}">{% endfor %}</datalist>
+<label class="l">Price (KSh)</label><input type="number" id="mp" inputmode="decimal" min="1" step="1">
+<label class="l">Description (optional)</label><textarea id="mdsc" maxlength="500"></textarea>
+<label class="l">Photo</label><div class="ph"><div class="pv" id="pv">No photo</div><div><button type="button" class="ax-btn sm pri" id="upB">Upload photo</button><input type="file" id="upF" accept="image/*" style="display:none"> <button type="button" class="ax-btn sm" id="rmB">Remove</button></div></div>
+<div class="hint" id="pm"></div>
+<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px"><button class="ax-btn" id="mx" type="button">Cancel</button><button class="ax-btn pri" id="ms" type="button">Save</button></div></div></div>
+<div class="msg" id="msg"></div>
+<script>
+var CSRF={{ csrf_token()|tojson }},SLUG={{ r.slug|tojson }},DISHES={{ dishes_json|safe }},BASE={{ base|tojson }},UP={{ upload_enabled|tojson }};
+function say(t){var m=document.getElementById('msg');m.textContent=t;m.classList.add('show');clearTimeout(say.t);say.t=setTimeout(function(){m.classList.remove('show')},2400)}
+function api(b){return fetch('/h/'+SLUG+'/admin/api',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRFToken':CSRF},body:JSON.stringify(b)}).then(function(r){return r.json().catch(function(){return{ok:false,error:'Something went wrong.'}})}).catch(function(){return{ok:false,error:'No connection. Try again.'}})}
+function $(i){return document.getElementById(i)}
+function imgurl(v){v=(v||'').trim();if(!v)return'';if(/^https?:/i.test(v))return v;return BASE+v.split('/').map(encodeURIComponent).join('/')}
+$('spS').onclick=function(){api({action:'special',title:$('spT').value,details:$('spD').value,price:$('spP').value,active:$('spA').checked}).then(function(d){say(d.ok?'Special saved':d.error)})};
+$('q').oninput=function(){var q=this.value.trim().toLowerCase();document.querySelectorAll('.dr').forEach(function(r){r.style.display=!q||r.dataset.s.indexOf(q)>-1?'':'none'})};
+$('list').onclick=function(e){var row=e.target.closest('.dr');if(!row)return;var id=+row.dataset.id;
+ var f=e.target.closest('[data-f]');if(f){var fin=f.dataset.f==='1';api({action:'dish_finished',id:id,finished:fin}).then(function(d){if(d.ok){row.classList.toggle('fin',fin);row.querySelector('.y').classList.toggle('on',!fin);row.querySelector('.n').classList.toggle('on',fin);say(fin?'Marked finished':'Available again')}else say(d.error)});return}
+ if(e.target.closest('.ed')){open(DISHES.filter(function(x){return x.id===id})[0]);return}
+ if(e.target.closest('.dl')){if(confirm('Delete this dish?'))api({action:'dish_delete',id:id}).then(function(d){if(d.ok){row.remove();say('Deleted')}else say(d.error)})}};
+var cur=null,img='';
+function show(){$('pv').innerHTML=img?'<img alt="" src="'+imgurl(img).replace(/"/g,'&quot;')+'">':'No photo'}
+function open(d){cur=d||null;$('mt').textContent=d?'Edit dish':'Add dish';$('mn').value=d?d.name:'';$('mc').value=d?d.category:'';$('mp').value=d?d.price:'';$('mdsc').value=d?d.description:'';img=d?d.image:'';$('pm').textContent=UP?'':'Photo upload is not switched on yet. Ask DEBASA.';show();$('md').classList.add('open');$('mn').focus()}
+$('addB').onclick=function(){open(null)};$('mx').onclick=function(){$('md').classList.remove('open')};
+$('rmB').onclick=function(){img='';show()};
+$('upB').onclick=function(){if(!UP){say('Photo upload is not switched on yet');return}$('upF').click()};
+$('upF').onchange=function(){var f=this.files[0];if(!f)return;var fd=new FormData();fd.append('photo',f);fd.append('dish',$('mn').value);fd.append('csrf_token',CSRF);$('pm').textContent='Uploading and shrinking the photo...';$('upB').disabled=true;
+ fetch('/h/'+SLUG+'/admin/upload-photo',{method:'POST',body:fd,credentials:'same-origin',headers:{'X-CSRFToken':CSRF}}).then(function(r){return r.json().catch(function(){return{ok:false,error:'Upload failed.'}})}).then(function(d){$('upB').disabled=false;$('upF').value='';if(d.ok){img=d.name;show();$('pm').textContent='Photo ready. Press Save.'}else $('pm').textContent=d.error||'Upload failed.'}).catch(function(){$('upB').disabled=false;$('pm').textContent='No connection.'})};
+$('ms').onclick=function(){var b=$('ms');b.disabled=true;api({action:cur?'dish_update':'dish_add',id:cur?cur.id:0,name:$('mn').value,category:$('mc').value,price:$('mp').value,description:$('mdsc').value,image:img}).then(function(d){b.disabled=false;if(d.ok){say('Saved');setTimeout(function(){location.reload()},500)}else say(d.error)})};
+</script></body></html>"""
+
+
+def _hotel_get(slug):
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, slug, name, phone, enabled, admin_pass_hash FROM restaurants WHERE slug = %s AND id > 1", (slug,))
+        return cur.fetchone()
+    finally:
+        cur.close()
+
+
+def hotel_admin_required(view):
+    @wraps(view)
+    def wrapper(slug, *a, **kw):
+        h = _hotel_get(slug)
+        if not h or not h["admin_pass_hash"]:
+            return "Not found", 404
+        if session.get("hotel_rid") != h["id"]:
+            return redirect(url_for("hotel_login", slug=slug))
+        return view(slug, h, *a, **kw)
+    return wrapper
+
+
+@app.route("/h/<slug>/admin/login", methods=["GET", "POST"])
+@limiter.limit("8 per minute", methods=["POST"])
+def hotel_login(slug):
+    h = _hotel_get(slug)
+    if not h or not h["admin_pass_hash"]:
+        return "Not found", 404
+    error = None
+    if request.method == "POST":
+        if h["enabled"] and check_password_hash(h["admin_pass_hash"], request.form.get("password", "")):
+            session["hotel_rid"] = h["id"]
+            return redirect(url_for("hotel_admin", slug=slug))
+        error = "Wrong password." if h["enabled"] else "This menu is switched off. Please contact DEBASA."
+    return render_template_string(_HOTEL_LOGIN_PAGE, name=h["name"], error=error)
+
+
+@app.route("/h/<slug>/admin/logout", methods=["POST"])
+def hotel_logout(slug):
+    session.pop("hotel_rid", None)
+    return redirect(url_for("hotel_login", slug=slug))
+
+
+@app.route("/h/<slug>/admin")
+@hotel_admin_required
+def hotel_admin(slug, h):
+    if not h["enabled"]:
+        session.pop("hotel_rid", None)
+        return redirect(url_for("hotel_login", slug=slug))
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, name, category, description, price, image, sold_out FROM menu "
+                    "WHERE restaurant_id = %s ORDER BY category, name", (h["id"],))
+        dishes = cur.fetchall()
+        cur.execute("SELECT title, details, price, active FROM menu_special WHERE id = %s", (h["id"],))
+        sp = cur.fetchone() or {"title": "", "details": "", "price": "", "active": 0}
+    finally:
+        cur.close()
+    cats = sorted({(d["category"] or "").strip() for d in dishes if (d["category"] or "").strip()})
+    dj = json.dumps([{"id": d["id"], "name": d["name"], "category": d["category"] or "",
+                      "description": d["description"] or "", "price": float(d["price"]),
+                      "image": d["image"] or ""} for d in dishes]).replace("</", "<\\/")
+    resp = make_response(render_template_string(
+        _HOTEL_ADMIN_PAGE, r=h, dishes=dishes, sp=sp, cats=cats, dishes_json=dj,
+        imgurl=_img_url, base=TENANT_IMG_BASE, upload_enabled=photo_upload_enabled(),
+        contact=os.getenv("CONTACT_PHONE", "0759971119")))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/h/<slug>/admin/api", methods=["POST"])
+@hotel_admin_required
+@limiter.limit("300 per hour")
+def hotel_admin_api(slug, h):
+    if not h["enabled"]:
+        return jsonify(ok=False, error="This menu is switched off. Please contact DEBASA."), 403
+    d = request.get_json(silent=True) or {}
+    action = str(d.get("action") or "")
+    rid = h["id"]
+    conn = None
+    try:
+        conn = get_pool_conn()
+        cur = conn.cursor()
+        if action == "special":
+            title = str(d.get("title") or "").strip()[:80]
+            cur.execute("INSERT IGNORE INTO menu_special (id) VALUES (%s)", (rid,))
+            cur.execute("UPDATE menu_special SET title=%s, details=%s, price=%s, active=%s, image='' WHERE id=%s",
+                        (title, str(d.get("details") or "").strip()[:200], str(d.get("price") or "").strip()[:30],
+                         1 if d.get("active") and title else 0, rid))
+        elif action in ("dish_add", "dish_update"):
+            name = str(d.get("name") or "").strip()[:255]
+            try:
+                price = Decimal(str(d.get("price")))
+                if not price.is_finite() or price <= 0 or price >= 10000000:
+                    raise ValueError
+            except (InvalidOperation, ValueError):
+                price = None
+            if not name or price is None:
+                return jsonify(ok=False, error="Enter a name and a price above zero."), 400
+            cat = (str(d.get("category") or "").strip() or "Menu")[:100]
+            desc = str(d.get("description") or "").strip()[:1000]
+            img = str(d.get("image") or "").strip()[:255]
+            if img and not (img.startswith(slug + "/") and ".." not in img):
+                img = ""
+            if action == "dish_add":
+                cur.execute("SELECT COUNT(*) FROM menu WHERE restaurant_id = %s", (rid,))
+                if cur.fetchone()[0] >= 400:
+                    return jsonify(ok=False, error="Too many dishes. Please contact DEBASA."), 400
+                cur.execute("INSERT INTO menu (name, category, description, price, image, restaurant_id) "
+                            "VALUES (%s, %s, %s, %s, %s, %s)", (name, cat, desc, price, img, rid))
+            else:
+                cur.execute("UPDATE menu SET name=%s, category=%s, description=%s, price=%s, image=%s "
+                            "WHERE id=%s AND restaurant_id=%s", (name, cat, desc, price, img, int(d.get("id")), rid))
+        elif action == "dish_finished":
+            cur.execute("UPDATE menu SET sold_out=%s WHERE id=%s AND restaurant_id=%s",
+                        (1 if d.get("finished") else 0, int(d.get("id")), rid))
+        elif action == "dish_delete":
+            cur.execute("DELETE FROM menu WHERE id=%s AND restaurant_id=%s", (int(d.get("id")), rid))
+        else:
+            return jsonify(ok=False, error="Unknown action"), 400
+        conn.commit()
+    except (TypeError, ValueError):
+        return jsonify(ok=False, error="Bad request"), 400
+    except Exception:
+        app.logger.exception("HOTEL ADMIN API FAILED")
+        return jsonify(ok=False, error="Could not save. Please try again."), 503
+    finally:
+        if conn is not None:
+            conn.close()
+    invalidate_caches()
+    return jsonify(ok=True)
+
+
+@app.route("/h/<slug>/admin/upload-photo", methods=["POST"])
+@hotel_admin_required
+@limiter.limit("60 per hour")
+def hotel_upload_photo(slug, h):
+    if not photo_upload_enabled():
+        return jsonify(ok=False, error="Photo upload is not switched on yet. Please contact DEBASA."), 503
+    file = request.files.get("photo")
+    if file is None or not file.filename:
+        return jsonify(ok=False, error="Please choose a photo."), 400
+    stem = photo_slug(request.form.get("dish", "").strip() or os.path.splitext(file.filename)[0])
+    try:
+        data = prepare_photo(file)
+        name = "%s/%s_%s.jpg" % (slug, stem, secrets.token_hex(3))
+        github_save_photo(name, data)
+    except PhotoError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    except Exception:
+        app.logger.exception("HOTEL PHOTO UPLOAD FAILED")
+        return jsonify(ok=False, error="Something went wrong while saving the photo."), 500
+    return jsonify(ok=True, name=name, kb=round(len(data) / 1024))
+
+
+@app.route("/debasa-admin/restaurants/<int:rid>/password", methods=["POST"])
+@debasa_admin_required
+def debasa_hotel_password(rid):
+    if rid <= 1:
+        return jsonify(ok=False, error="Not for the main menu."), 400
+    d = request.get_json(silent=True) or {}
+    pw = str(d.get("password") or "").strip()
+    if d.get("generate"):
+        pw = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
+    if d.get("remove"):
+        new_hash = ""
+    elif len(pw) < 6 or len(pw) > 64:
+        return jsonify(ok=False, error="Use 6 or more characters."), 400
+    else:
+        new_hash = generate_password_hash(pw)
+    conn = None
+    try:
+        conn = get_pool_conn()
+        cur = conn.cursor()
+        cur.execute("UPDATE restaurants SET admin_pass_hash=%s WHERE id=%s", (new_hash, rid))
+        conn.commit()
+    except Exception:
+        app.logger.exception("HOTEL PASSWORD FAILED")
+        return jsonify(ok=False, error="Could not save."), 503
+    finally:
+        if conn is not None:
+            conn.close()
+    invalidate_caches()
+    return jsonify(ok=True, password=pw if new_hash else "")
 
 
 @app.route("/debasa-admin/ratings")
@@ -2351,6 +2662,9 @@ def debasa_growth():
     show_all = request.args.get("all") == "1"
     today = date.today()
     rows, signups, payments, hotels, income = [], [], [], [], []
+    allsubs, bars = [], []
+    late_amt = mrr = 0.0
+    late_n = 0
     inc_total = inc_month = 0.0
     error = False
     try:
@@ -2370,10 +2684,27 @@ def debasa_growth():
         cur.execute("SELECT id, hotel_name, owner_name, phone, city, note, created_at "
                     "FROM signup_requests WHERE status = 'pending' ORDER BY id DESC LIMIT 50")
         signups = cur.fetchall()
-        cur.execute("SELECT p.amount, p.payment_date, p.payment_reference, s.customer_name "
+        cur.execute("SELECT p.id, p.amount, p.payment_date, p.payment_reference, p.notes, s.customer_name "
                     "FROM debasa_subscription_payments p JOIN debasa_subscription s ON s.id = p.subscription_id "
-                    "ORDER BY p.id DESC LIMIT 10")
+                    "ORDER BY p.payment_date DESC, p.id DESC LIMIT 30")
         payments = cur.fetchall()
+        cur.execute("SELECT id, customer_name, monthly_fee, expiry_date, grace_days, status FROM debasa_subscription ORDER BY customer_name")
+        allsubs = cur.fetchall()
+        for x in allsubs:
+            lab, k, dd = _sub_state(x["expiry_date"], x["grace_days"], x["status"], today)
+            if k in ("expired", "grace_period"):
+                late_amt += float(x["monthly_fee"]); late_n += 1
+            if k in ("active", "expiring_soon", "grace_period"):
+                mrr += float(x["monthly_fee"])
+        first = today.replace(day=1)
+        for i in range(5, -1, -1):
+            y, m = first.year, first.month - i
+            while m <= 0:
+                m += 12; y -= 1
+            ms = date(y, m, 1)
+            me = date(y + (m == 12), (m % 12) + 1, 1)
+            cur.execute("SELECT COALESCE(SUM(amount),0) AS t FROM debasa_subscription_payments WHERE payment_date >= %s AND payment_date < %s", (ms, me))
+            bars.append({"label": ms.strftime("%b"), "amount": float(cur.fetchone()["t"])})
         cur.execute("SELECT id, slug, name, enabled, google_review_url FROM restaurants WHERE id > 1 ORDER BY id")
         hotels = cur.fetchall()
         month_start = today.replace(day=1)
@@ -2396,6 +2727,7 @@ def debasa_growth():
         app.logger.exception("GROWTH PAGE FAILED")
         error = True
     return render_template_string(_GROWTH_PAGE, rows=rows, signups=signups, payments=payments, error=error, hotels=hotels, income=income, inc_total=inc_total, inc_month=inc_month, base=request.url_root.rstrip("/"),
+                                  allsubs=allsubs, bars=bars, late_amt=late_amt, late_n=late_n, mrr=mrr, today=today.isoformat(),
                                   show_all=show_all, greview=get_google_review_url(),
                                   signup_url=request.url_root + "signup")
 
@@ -2423,14 +2755,27 @@ def set_subscription_phone(subscription_id):
 @app.route("/debasa-admin/subscriptions/<int:subscription_id>/pay", methods=["POST"])
 @debasa_admin_required
 def record_subscription_payment(subscription_id):
+    method = request.form.get("method", "mpesa")
+    if method not in ("mpesa", "cash", "bank"):
+        method = "mpesa"
+    record_only = request.form.get("record_only") == "1"
     code = re.sub(r"[^A-Za-z0-9]", "", request.form.get("code", "")).upper()
     try:
         months = int(request.form.get("months", "1"))
     except ValueError:
         months = 0
-    if len(code) < 6 or len(code) > 20 or months not in (1, 3, 6, 12):
-        flash("Enter the M-Pesa code (6 to 20 letters and numbers) and choose the months.", "error")
+    try:
+        pay_date = datetime.strptime(request.form.get("pay_date") or "", "%Y-%m-%d").date()
+    except ValueError:
+        pay_date = date.today()
+    if pay_date > date.today() or pay_date < date.today() - timedelta(days=800):
+        flash("The payment date must be today or a past date (within about 2 years).", "error")
         return redirect(url_for("debasa_growth"))
+    if code and (len(code) < 6 or len(code) > 20):
+        flash("The code must be 6 to 20 letters and numbers. Leave it empty if you have none.", "error")
+        return redirect(url_for("debasa_growth"))
+    if months not in (1, 3, 6, 12):
+        months = 1
     conn = get_pool_conn()
     try:
         cur = conn.cursor(dictionary=True)
@@ -2440,9 +2785,15 @@ def record_subscription_payment(subscription_id):
         if not sub:
             flash("Subscription not found.", "error")
             return redirect(url_for("debasa_growth"))
+        if not code:
+            if method == "mpesa" and not record_only:
+                flash("Enter the M-Pesa code, or choose Cash / Bank, or tick 'Past payment'.", "error")
+                return redirect(url_for("debasa_growth"))
+            code = ("%s%d%s%s" % (method[:1].upper(), subscription_id, pay_date.strftime("%y%m%d"),
+                                  secrets.token_hex(2).upper()))
         cur.execute("SELECT COUNT(*) AS c FROM debasa_subscription_payments WHERE payment_reference = %s", (code,))
         if cur.fetchone()["c"]:
-            flash("That M-Pesa code was already recorded. Each code can only be used once.", "error")
+            flash("That code was already recorded. Each code can only be used once.", "error")
             return redirect(url_for("debasa_growth"))
         try:
             amount = Decimal(request.form.get("amount") or "")
@@ -2450,21 +2801,26 @@ def record_subscription_payment(subscription_id):
                 raise InvalidOperation
         except InvalidOperation:
             amount = sub["monthly_fee"] * months
-        start = max(date.today(), sub["expiry_date"])
-        new_expiry = _add_months(start, months)
+        label = {"mpesa": "M-Pesa", "cash": "Cash", "bank": "Bank"}[method]
+        note = "%s, %d month%s%s" % (label, months, "" if months == 1 else "s", ", past payment" if record_only else "")
         cur.execute("INSERT INTO debasa_subscription_payments "
                     "(subscription_id, amount, payment_date, payment_reference, confirmed_by, notes) "
-                    "VALUES (%s, %s, %s, %s, 'admin', %s)",
-                    (subscription_id, amount, date.today(), code,
-                     "M-Pesa, %d month%s" % (months, "" if months == 1 else "s")))
-        new_status = sub["status"] if sub["status"] == "cancelled" else "active"
-        cur.execute("UPDATE debasa_subscription SET expiry_date = %s, status = %s WHERE id = %s",
-                    (new_expiry, new_status, subscription_id))
-        cur.execute("UPDATE debasa_qr_settings SET menu_override = 0 WHERE id = 1")
+                    "VALUES (%s, %s, %s, %s, 'admin', %s)", (subscription_id, amount, pay_date, code, note))
+        if record_only:
+            msg = "Recorded KSh %s for %s on %s. The expiry date was not changed." % (
+                "{:,.0f}".format(amount), sub["customer_name"], pay_date.strftime("%d %b %Y"))
+        else:
+            start = max(date.today(), sub["expiry_date"])
+            new_expiry = _add_months(start, months)
+            new_status = sub["status"] if sub["status"] == "cancelled" else "active"
+            cur.execute("UPDATE debasa_subscription SET expiry_date = %s, status = %s WHERE id = %s",
+                        (new_expiry, new_status, subscription_id))
+            cur.execute("UPDATE debasa_qr_settings SET menu_override = 0 WHERE id = 1")
+            msg = "Recorded %s. %s now runs until %s." % (code, sub["customer_name"], new_expiry.strftime("%d %b %Y"))
         conn.commit()
         cur.close()
         invalidate_caches()
-        flash("Recorded %s. %s now runs until %s." % (code, sub["customer_name"], new_expiry.strftime("%d %b %Y")), "success")
+        flash(msg, "success")
     except Exception:
         conn.rollback()
         app.logger.exception("RECORD PAYMENT FAILED")
@@ -2472,6 +2828,45 @@ def record_subscription_payment(subscription_id):
     finally:
         conn.close()
     return redirect(url_for("debasa_growth"))
+
+
+@app.route("/debasa-admin/payments/<int:payment_id>/delete", methods=["POST"])
+@debasa_admin_required
+def delete_subscription_payment(payment_id):
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM debasa_subscription_payments WHERE id = %s", (payment_id,))
+        conn.commit()
+        cur.close()
+        flash("Payment removed. The expiry date was not changed.", "success")
+    except Exception:
+        conn.rollback()
+        app.logger.exception("DELETE PAYMENT FAILED")
+        flash("Could not remove the payment.", "error")
+    finally:
+        conn.close()
+    return redirect(url_for("debasa_growth"))
+
+
+@app.route("/debasa-admin/payments.csv")
+@debasa_admin_required
+def payments_csv():
+    cur = get_db().cursor()
+    try:
+        cur.execute("SELECT p.payment_date, s.customer_name, p.amount, p.payment_reference, p.notes "
+                    "FROM debasa_subscription_payments p JOIN debasa_subscription s ON s.id = p.subscription_id "
+                    "ORDER BY p.payment_date DESC, p.id DESC")
+        data = cur.fetchall()
+    finally:
+        cur.close()
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Date", "Hotel", "Amount (KSh)", "Reference", "Notes"])
+    for r in data:
+        w.writerow([r[0], r[1], r[2], r[3], r[4] or ""])
+    return Response(out.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=debasa-payments.csv"})
 
 
 @app.route("/debasa-admin/subscriptions/<int:subscription_id>/owner-link")
@@ -2692,63 +3087,91 @@ def save_google_review():
 
 
 _GX_HEAD = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#08070d">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#efece3">
+{% include '_admin_theme.html' %}
 <style>
-:root{--bg:#08070d;--line:rgba(255,255,255,.09);--hi:rgba(255,255,255,.22);--tx:#f6f3ff;--t2:#b5b0c9;--mu:#7a7592;--c1:#ff8fd0;--c2:#9b8cff;--c3:#6fe3ff;--t:#ffe08a;--ok:#5af0b0;--amber:#ffc857;--red:#ff5c7a;--s:"Instrument Serif",Georgia,serif;--f:Geist,system-ui,sans-serif;--m:"Geist Mono",ui-monospace,monospace;--ease:cubic-bezier(.16,1,.3,1)}
+:root{--bg:#e8e4da;--line:rgba(60,50,30,.12);--hi:rgba(60,50,30,.22);--tx:#1b1a17;--t2:#4a4740;--mu:#8b867a;--c1:#ff6b3d;--c2:#3d6bff;--c3:#23925f;--t:#ff6b3d;--ok:#23925f;--amber:#c98200;--red:#d1405a;--s:Geist,Inter,system-ui,sans-serif;--f:Geist,Inter,system-ui,sans-serif;--m:"Geist Mono",ui-monospace,monospace;--ease:cubic-bezier(.2,.8,.2,1)}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--tx);font:400 15px/1.5 var(--f);min-height:100vh;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-body::before{content:"";position:fixed;inset:-10%;z-index:0;pointer-events:none;background:radial-gradient(40% 35% at 12% 8%,rgba(155,140,255,.30),transparent 70%),radial-gradient(38% 34% at 90% 14%,rgba(255,143,208,.20),transparent 70%),radial-gradient(34% 30% at 60% 100%,rgba(111,227,255,.18),transparent 70%)}
+body{color:var(--tx);font:400 15px/1.5 var(--f);min-height:100vh;-webkit-font-smoothing:antialiased;overflow-x:hidden}
 a{color:inherit;text-decoration:none}button,input,select,textarea{font:inherit;color:inherit}
 .w{position:relative;z-index:1;max-width:980px;margin:0 auto;padding:26px 18px 90px}
+.ax-main .w{margin:0;padding:0 0 20px;max-width:1000px}
 .top{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:22px}
-.brand{font:400 26px var(--s);margin-right:auto}
-.pill{display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.04);font-weight:500;font-size:13px;transition:.3s var(--ease)}
-.pill:hover{border-color:var(--hi);transform:translateY(-2px)}
-h1{font:400 clamp(42px,8vw,72px)/.95 var(--s);letter-spacing:-2px;margin:6px 0 8px}
-h1 i{background:linear-gradient(100deg,var(--c1),var(--c2),var(--c3));-webkit-background-clip:text;background-clip:text;color:transparent}
-h2{font:400 32px var(--s);margin:38px 0 14px;display:flex;align-items:center;gap:12px}
-h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--hi),transparent)}
-.sub{color:var(--t2);max-width:560px}
-.card{background:linear-gradient(160deg,rgba(24,20,38,.72),rgba(10,8,17,.86));border:1px solid var(--line);border-radius:24px;padding:18px 20px;margin:12px 0;backdrop-filter:blur(14px)}
+.brand{font:600 22px var(--f);letter-spacing:-.5px;margin-right:auto}
+.pill{display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 16px;border-radius:99px;border:1px solid var(--ax-line2);background:linear-gradient(180deg,#fff,#ece8de);box-shadow:var(--ax-raise-sm);font-weight:600;font-size:13px;transition:.2s var(--ease)}
+.pill:hover{transform:translateY(-1px)}
+h1{font:600 clamp(26px,4vw,34px)/1.1 var(--f);letter-spacing:-.8px;margin:6px 0 6px}
+h1 i{font-style:normal;color:var(--ax-accent)}
+h2{font:600 17px var(--f);margin:34px 0 12px;display:flex;align-items:center;gap:12px;letter-spacing:-.2px}
+h2::after{content:"";flex:1;height:1px;background:var(--line)}
+.sub{color:var(--mu);max-width:600px}
+.card{background:linear-gradient(180deg,var(--ax-card),var(--ax-card2));border:1px solid var(--line);border-radius:22px;padding:18px 20px;margin:12px 0;box-shadow:var(--ax-raise)}
 .row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-.nm{font:400 25px/1.1 var(--s)}
+.nm{font:600 18px/1.2 var(--f);letter-spacing:-.3px}
 .mono{font:500 11px var(--m);letter-spacing:.8px;text-transform:uppercase;color:var(--mu)}
-.chip{padding:5px 11px;border-radius:99px;font:600 10px var(--m);letter-spacing:1px;text-transform:uppercase;border:1px solid;color:var(--st);border-color:color-mix(in srgb,var(--st) 50%,transparent);background:color-mix(in srgb,var(--st) 12%,transparent)}
-.active{--st:var(--ok)}.expiring_soon{--st:var(--amber)}.grace_period{--st:#ff8a3d}.expired{--st:var(--red)}.pending{--st:#b79cff}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:10px 18px;border-radius:99px;border:1px solid var(--line);background:rgba(255,255,255,.05);font-weight:600;font-size:13px;cursor:pointer;transition:.3s var(--ease);white-space:nowrap}
-.btn:hover{transform:translateY(-2px);border-color:var(--hi)}
-.btn.pri{border:0;color:#0a0810;background:linear-gradient(110deg,var(--c1),var(--c2),var(--c3))}
-.btn.wa{background:color-mix(in srgb,#25d366 20%,transparent);border-color:color-mix(in srgb,#25d366 55%,transparent);color:#9dffc0}
-.btn.bad{color:var(--red);border-color:color-mix(in srgb,var(--red) 45%,transparent)}
-.btn.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent)}
-input,select,textarea{background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:14px;padding:10px 14px;outline:0;transition:.25s}
-input:focus,select:focus,textarea:focus{border-color:var(--c3);box-shadow:0 0 0 3px color-mix(in srgb,var(--c3) 16%,transparent)}
-select option{background:#0f0d17}
+.chip{padding:0 11px;height:24px;display:inline-flex;align-items:center;border-radius:99px;font:600 11px var(--f);border:1px solid;color:var(--st,var(--tx));border-color:color-mix(in srgb,var(--st,#888) 35%,transparent);background:color-mix(in srgb,var(--st,#888) 13%,#fff)}
+.active{--st:var(--ok)}.expiring_soon{--st:var(--amber)}.grace_period{--st:#d85a2a}.expired{--st:var(--red)}.pending{--st:#7b6fd0}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:38px;padding:0 18px;border-radius:99px;border:1px solid var(--ax-line2);background:linear-gradient(180deg,#fff,#ece8de);box-shadow:var(--ax-raise-sm);font-weight:600;font-size:13px;cursor:pointer;transition:.2s var(--ease);white-space:nowrap;color:var(--ax-ink)}
+.btn:hover{transform:translateY(-1px)}.btn:active{transform:translateY(1px)}
+.btn.pri{color:#fff;border-color:#98501f;background:linear-gradient(180deg,#d98250,#b5622f);box-shadow:0 1px 0 rgba(255,255,255,.2) inset,0 8px 16px -8px rgba(0,0,0,.6)}
+.btn.wa{color:#fff;border-color:#157049;background:linear-gradient(180deg,#34b27c,#1c8458);box-shadow:0 1px 0 rgba(255,255,255,.3) inset,0 8px 16px -8px rgba(28,132,88,.6)}
+.btn.bad{color:var(--red)}
+.btn.ok{color:#fff;border-color:#157049;background:linear-gradient(180deg,#34b27c,#1c8458)}
+input,select,textarea{background:#fbfaf6;border:1px solid var(--ax-line2);border-radius:99px;height:40px;padding:0 16px;outline:0;box-shadow:var(--ax-well);transition:.2s}
+textarea{height:auto;padding:12px 16px;border-radius:18px}
+input:focus,select:focus,textarea:focus{border-color:var(--ax-blue);box-shadow:var(--ax-well),0 0 0 3px rgba(61,107,255,.18)}
 form.inl{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.pay{margin-top:14px;padding-top:14px;border-top:1px dashed var(--line)}
-.toast{padding:13px 20px;border-radius:99px;margin:8px 0;border:1px solid var(--hi);background:rgba(14,12,22,.9)}
-.toast.success{border-color:color-mix(in srgb,var(--ok) 60%,transparent)}.toast.error{border-color:color-mix(in srgb,var(--red) 65%,transparent)}
+.pay{margin-top:14px;padding-top:14px;border-top:1px dashed var(--ax-line2)}
+.toast{padding:12px 18px;border-radius:14px;margin:8px 0;border:1px solid var(--ax-line2);background:#fff;box-shadow:var(--ax-raise-sm)}
+.toast.success{border-left:4px solid var(--ok)}.toast.error{border-left:4px solid var(--red)}
 .empty{color:var(--mu);padding:14px 4px}
 .tab{color:var(--mu);font-size:13px}
-@media(max-width:620px){.card{padding:16px}.nm{font-size:22px}}
-</style></head><body><div class="w">"""
+.gk{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:14px 0}.gk .card{margin:0}.gkn{font:500 30px var(--s);margin:6px 0 2px;letter-spacing:-.5px}.gkd{background:linear-gradient(160deg,#3a2e25,#211a15)!important;color:#f6eee1}.gkd .mono,.gkd .tab{color:#bfae9a}.gb{display:flex;align-items:flex-end;gap:12px;height:140px}.gb>div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%}.gb i{display:block;width:70%;border-radius:8px 8px 3px 3px;background:linear-gradient(180deg,#e89a6c,#b5622f)}
+@media(max-width:820px){.gk{grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.card{padding:16px}}
+</style></head><body class="ax"><div class="w">"""
 
-_GROWTH_PAGE = _GX_HEAD + r"""
-<div class="top"><a class="brand" href="/debasa-admin/subscriptions">DEBASA</a>
-  <a class="pill" href="/debasa-admin/subscriptions">◈ Command center</a>
-  <a class="pill" href="/debasa-admin/restaurants">🏨 Restaurants</a></div>
+_GROWTH_PAGE = _GX_HEAD.replace('<body class="ax"><div class="w">', '<body class="ax"><div class="ax-app">{% set active=\'growth\' %}{% include \'_admin_rail.html\' %}<main class="ax-main"><div class="w">') + r"""
+
 {% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}<div class="toast {{ cat }}">{{ m }}</div>{% endfor %}{% endwith %}
 <h1>Growth <i>desk</i></h1>
 <p class="sub">Renewals, payments, new hotels and reviews.</p>
 {% if error %}<div class="toast error">Could not load. Check the database connection.</div>{% endif %}
 
+<div class="gk">
+  <div class="card gkd"><div class="mono">Collected this month</div><div class="gkn">KSh {{ '{:,.0f}'.format(inc_month) }}</div><div class="tab">All time KSh {{ '{:,.0f}'.format(inc_total) }}</div></div>
+  <div class="card"><div class="mono">Monthly income expected</div><div class="gkn">KSh {{ '{:,.0f}'.format(mrr) }}</div><div class="tab">From live hotels</div></div>
+  <div class="card"><div class="mono">Late or expired</div><div class="gkn" style="color:var(--red)">{{ late_n }}</div><div class="tab">KSh {{ '{:,.0f}'.format(late_amt) }} waiting</div></div>
+  <div class="card"><div class="mono">New requests</div><div class="gkn">{{ signups|length }}</div><div class="tab"><a href="#req" style="color:var(--ax-blue);font-weight:600">Open</a></div></div>
+</div>
+{% if bars %}{% set mx = namespace(v=1) %}{% for b in bars %}{% if b.amount > mx.v %}{% set mx.v = b.amount %}{% endif %}{% endfor %}
+<div class="card"><div class="row" style="margin-bottom:10px"><b>Income, last 6 months</b><a class="btn" style="margin-left:auto" href="/debasa-admin/payments.csv">Download payments (CSV)</a></div>
+<div class="gb">{% for b in bars %}<div><span class="mono">{{ '{:,.0f}'.format(b.amount) }}</span><i style="height:{{ [ (b.amount / mx.v * 90) | round | int, 4 ] | max }}px"></i><span class="mono">{{ b.label }}</span></div>{% endfor %}</div></div>{% endif %}
+
+<h2>Record a payment</h2>
+<div class="card">
+  <p class="tab" style="margin-bottom:10px">Use this for any payment: new M-Pesa, cash, or a <b>past payment</b> (for example last month). Tick "Past payment" if the hotel already paid and the expiry date is already right.</p>
+  <form class="inl" id="qp" method="POST" action="">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <select id="qpS" required style="flex:1 1 200px"><option value="">Choose hotel</option>{% for x in allsubs %}<option value="{{ x.id }}" data-fee="{{ x.monthly_fee|int }}">{{ x.customer_name }}</option>{% endfor %}</select>
+    <select name="method"><option value="mpesa">M-Pesa</option><option value="cash">Cash</option><option value="bank">Bank</option></select>
+    <input name="code" placeholder="M-Pesa code (optional for cash)" maxlength="20" style="flex:1 1 200px;text-transform:uppercase">
+    <input name="amount" id="qpA" placeholder="Amount" inputmode="numeric" style="width:120px">
+    <input name="pay_date" type="date" value="{{ today }}" max="{{ today }}" title="Payment date">
+    <select name="months"><option value="1">1 month</option><option value="3">3 months</option><option value="6">6 months</option><option value="12">12 months</option></select>
+    <label style="display:flex;gap:7px;align-items:center;font-weight:600;font-size:13px"><input type="checkbox" name="record_only" value="1" style="width:18px;height:18px;accent-color:#b5622f"> Past payment (don't change expiry)</label>
+    <button class="btn pri" type="submit">Record payment</button>
+  </form>
+</div>
+<script>(function(){var f=document.getElementById('qp'),s=document.getElementById('qpS'),a=document.getElementById('qpA');s.addEventListener('change',function(){if(!s.value)return;f.action='/debasa-admin/subscriptions/'+s.value+'/pay';var o=s.options[s.selectedIndex];if(!a.value)a.placeholder='Amount (default KSh '+o.dataset.fee+')'});f.addEventListener('submit',function(e){if(!s.value){e.preventDefault();s.focus()}})})();</script>
+
 <h2>Renewals</h2>
+<div class="row" style="margin-bottom:8px" id="rf"><button type="button" class="btn pri" data-f="all">All</button><button type="button" class="btn" data-f="expired">Expired</button><button type="button" class="btn" data-f="grace_period">Grace</button><button type="button" class="btn" data-f="expiring_soon">Due soon</button><button type="button" class="btn" data-f="active">Active</button></div>
+<script>(function(){var bar=document.getElementById('rf');bar.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;[].forEach.call(bar.children,function(x){x.classList.remove('pri')});b.classList.add('pri');var f=b.dataset.f;document.querySelectorAll('.card[data-k]').forEach(function(c){c.style.display=(f==='all'||c.dataset.k===f)?'':'none'})})})();</script>
 <div class="row" style="margin-bottom:6px"><span class="mono">{{ 'All accounts' if show_all else 'Due within 10 days, or already late' }}</span>
   <a class="pill" href="?all={{ '0' if show_all else '1' }}">{{ 'Show only due' if show_all else 'Show all' }}</a></div>
 {% for r in rows %}
-<div class="card {{ r.key }}">
+<div class="card {{ r.key }}" data-k="{{ r.key }}">
   <div class="row"><div><div class="nm">{{ r.customer_name }}</div>
     <div class="mono">KSh {{ '{:,.0f}'.format(r.monthly_fee) }} · {{ r.expiry_date.strftime('%d %b %Y') }} · {% if r.days < 0 %}{{ -r.days }} day(s) late{% else %}{{ r.days }} day(s) left{% endif %}</div></div>
     <span class="chip" style="margin-left:auto">{{ r.label }}</span></div>
@@ -2767,7 +3190,7 @@ _GROWTH_PAGE = _GX_HEAD + r"""
 </div>
 {% else %}<div class="empty">Nobody is due. 🎉</div>{% endfor %}
 
-<h2>New hotel requests</h2>
+<h2 id="req">New hotel requests</h2>
 <p class="sub" style="margin-bottom:8px">Hotels fill the form at <b>{{ signup_url }}</b>. Share that link on WhatsApp or print it.</p>
 {% for s in signups %}
 <div class="card"><div class="row"><div><div class="nm">{{ s.hotel_name }}</div>
@@ -2808,10 +3231,11 @@ _GROWTH_PAGE = _GX_HEAD + r"""
 {% else %}<div class="empty">No hotels yet.</div>{% endfor %}
 
 <h2>Recent payments</h2>
-{% for p in payments %}<div class="card" style="padding:12px 18px"><div class="row"><b>{{ p.customer_name }}</b><span class="mono">{{ p.payment_reference }} · {{ p.payment_date.strftime('%d %b %Y') }}</span>
-  <b style="margin-left:auto">KSh {{ '{:,.0f}'.format(p.amount) }}</b></div></div>
+{% for p in payments %}<div class="card" style="padding:12px 18px"><div class="row"><b>{{ p.customer_name }}</b><span class="mono">{{ p.payment_reference }} · {{ p.payment_date.strftime('%d %b %Y') }}{% if p.notes %} · {{ p.notes }}{% endif %}</span>
+  <b style="margin-left:auto">KSh {{ '{:,.0f}'.format(p.amount) }}</b>
+  <form method="POST" action="/debasa-admin/payments/{{ p.id }}/delete" onsubmit="return confirm('Remove this payment record? The expiry date will not change.')" style="margin:0"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn bad" style="height:30px;padding:0 12px" type="submit">Remove</button></form></div></div>
 {% else %}<div class="empty">No payments recorded yet.</div>{% endfor %}
-</div></body></html>"""
+</div></main></div></body></html>"""
 
 _OWNER_PAGE = _GX_HEAD.replace("<head>", '<head><meta name="robots" content="noindex,nofollow"><title>Your DEBASA QR account</title>') + r"""
 <div class="top"><span class="brand">DEBASA</span><span class="mono">Owner view</span></div>
@@ -3784,32 +4208,32 @@ def menu_report():
 _REPORT_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ name }} - menu report</title>
 <style>
-:root{--g:#c8962e;--g2:#f3d27a;--ink:#16120a;--mut:#6d6450}
-*{box-sizing:border-box}body{margin:0;background:#ece7db;color:var(--ink);font:15px/1.5 -apple-system,"Segoe UI",system-ui,sans-serif}
-.bar{position:sticky;top:0;z-index:9;background:#0d0a06;color:#fff;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.bar a,.bar button,.bar select,.bar input{font:inherit;font-size:14px;border-radius:999px;border:1px solid rgba(255,255,255,.3);background:transparent;color:#fff;padding:8px 14px;text-decoration:none;cursor:pointer}
-.bar a.on{background:var(--g2);color:#2a1d02;border-color:var(--g2);font-weight:700}
-.bar .go{background:#25d366;border-color:#25d366;color:#04210f;font-weight:800}.bar .pr{background:var(--g2);border-color:var(--g2);color:#2a1d02;font-weight:800}
-.bar input[type=date]{border-radius:10px;padding:6px 8px;color-scheme:dark}
-.page{max-width:820px;margin:18px auto;background:#fff;padding:36px 34px 28px;box-shadow:0 10px 40px rgba(0,0,0,.18)}
-.head{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;border-bottom:3px solid var(--g);padding-bottom:14px;flex-wrap:wrap}
+:root{--g:#ff6b3d;--g2:#ffd9c9;--ink:#1b1a17;--mut:#8b867a}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1200px 700px at 20% -10%,#fbf9f3,transparent 60%),linear-gradient(180deg,#f2efe7,#e8e4da);background-attachment:fixed;color:var(--ink);font:15px/1.5 Geist,Inter,-apple-system,"Segoe UI",system-ui,sans-serif}
+.bar{position:sticky;top:0;z-index:9;background:rgba(242,239,231,.9);backdrop-filter:blur(10px);border-bottom:1px solid rgba(60,50,30,.12);color:#1b1a17;padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.bar a,.bar button,.bar select,.bar input{font:inherit;font-size:13px;font-weight:600;border-radius:999px;border:1px solid rgba(60,50,30,.2);background:linear-gradient(180deg,#fff,#ece8de);color:#1b1a17;padding:9px 15px;text-decoration:none;cursor:pointer;box-shadow:0 1px 0 #fff inset,0 1px 2px rgba(60,50,30,.14),0 6px 14px -8px rgba(60,50,30,.35)}
+.bar a.on,.bar .pr{background:linear-gradient(180deg,#d98250,#b5622f);color:#fff;border-color:#98501f}
+.bar .go{background:linear-gradient(180deg,#34b27c,#1c8458);border-color:#157049;color:#fff}
+.bar input[type=date]{border-radius:10px;padding:6px 8px;color-scheme:light}
+.page{max-width:820px;margin:22px auto;background:linear-gradient(180deg,#fdfcf8,#f8f6f0);border:1px solid rgba(60,50,30,.12);border-radius:26px;padding:38px 36px 28px;box-shadow:0 1px 0 #fff inset,0 24px 50px -24px rgba(60,50,30,.45)}
+.head{display:flex;justify-content:space-between;align-items:flex-end;gap:14px;border-bottom:1px solid rgba(60,50,30,.15);padding-bottom:14px;flex-wrap:wrap}
 .head small{color:var(--mut);letter-spacing:2px;text-transform:uppercase;font-size:11px}
-h1{margin:2px 0 0;font:700 28px/1.1 Georgia,serif}.per{font-weight:700;color:var(--g)}
+h1{margin:2px 0 0;font:600 30px/1.1 Geist,Inter,system-ui,sans-serif;letter-spacing:-.8px}.per{font-weight:700;color:var(--g)}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:22px 0}
-.k{border:1px solid #e6dcc3;border-radius:12px;padding:14px;background:#fffdf7}
-.k b{display:block;font:700 30px/1.1 Georgia,serif;color:var(--ink)}.k span{color:var(--mut);font-size:12.5px}
-h2{font:700 18px Georgia,serif;margin:26px 0 10px;padding-left:10px;border-left:4px solid var(--g)}
-.dist div{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px}.dist i{display:block;height:9px;border-radius:5px;background:linear-gradient(90deg,#e8a41c,#f3d27a)}
+.k{border:1px solid rgba(60,50,30,.12);border-radius:18px;padding:16px;background:linear-gradient(180deg,#fff,#f3f0e7);box-shadow:0 1px 0 #fff inset,0 8px 16px -12px rgba(60,50,30,.4)}
+.k b{display:block;font:600 30px/1.1 Geist,Inter,system-ui,sans-serif;letter-spacing:-1px;color:var(--ink)}.k span{color:var(--mut);font-size:12.5px}
+h2{font:600 17px Geist,Inter,system-ui,sans-serif;margin:28px 0 12px}
+.dist div{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px}.dist i{display:block;height:9px;border-radius:5px;background:linear-gradient(90deg,#ff9a6c,#ff6b3d)}
 .dist .n{min-width:48px;color:var(--mut)}
-.stars{color:#e8a41c;letter-spacing:2px}
-.hrs{display:flex;align-items:flex-end;gap:3px;height:110px;margin-top:6px}.hrs div{flex:1;background:linear-gradient(180deg,#f3d27a,#c8962e);border-radius:3px 3px 0 0;min-height:2px}
+.stars{color:#ff8a3d;letter-spacing:2px}
+.hrs{display:flex;align-items:flex-end;gap:3px;height:110px;margin-top:6px}.hrs div{flex:1;background:linear-gradient(180deg,#ff9a6c,#ff6b3d);border-radius:4px 4px 0 0;min-height:2px}
 .hl{display:flex;gap:3px;font-size:10px;color:var(--mut)}.hl span{flex:1;text-align:center}
-table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;border-bottom:1px solid #eee3cb;text-align:left}th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:1px}
-.q{border-left:3px solid #f3d27a;background:#fffaf0;padding:8px 12px;margin:8px 0;border-radius:0 8px 8px 0}.q small{color:var(--mut)}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;border-bottom:1px solid rgba(60,50,30,.1);text-align:left}th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:1px}
+.q{border-left:3px solid #ff9a6c;background:#fff;padding:8px 12px;margin:8px 0;border-radius:0 8px 8px 0}.q small{color:var(--mut)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.foot{margin-top:28px;border-top:1px solid #e6dcc3;padding-top:12px;color:var(--mut);font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px}
+.foot{margin-top:28px;border-top:1px solid rgba(60,50,30,.12);padding-top:12px;color:var(--mut);font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px}
 @media(max-width:640px){.page{margin:0;padding:22px 16px}.grid{grid-template-columns:1fr 1fr}.two{grid-template-columns:1fr}h1{font-size:23px}}
-@media print{body{background:#fff}.bar{display:none}.page{margin:0;box-shadow:none;max-width:none;padding:0}@page{margin:14mm}}
+@media print{body{background:#fff}.bar{display:none}.page{margin:0;box-shadow:none;border:0;border-radius:0;background:#fff;max-width:none;padding:0}@page{margin:14mm}}
 </style></head><body>
 <div class="bar">
 {% for key, label in ranges.items() if key != 'custom' %}<a href="{{ base }}?range={{ key }}" class="{{ 'on' if key == d.range else '' }}">{{ label }}</a>{% endfor %}
@@ -3833,7 +4257,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px 6px;b
 
 <h2>Guest ratings</h2>
 {% if fb.rating.total %}
-<div class="two"><div><b style="font:700 44px Georgia,serif">{{ fb.rating.avg }}</b> <span class="stars">{{ '★' * (fb.rating.avg|round|int) }}{{ '☆' * (5 - (fb.rating.avg|round|int)) }}</span><div style="color:var(--mut)">{{ fb.rating.total }} review{{ '' if fb.rating.total == 1 else 's' }}</div></div>
+<div class="two"><div><b style="font:600 44px Geist,Inter,system-ui,sans-serif">{{ fb.rating.avg }}</b> <span class="stars">{{ '★' * (fb.rating.avg|round|int) }}{{ '☆' * (5 - (fb.rating.avg|round|int)) }}</span><div style="color:var(--mut)">{{ fb.rating.total }} review{{ '' if fb.rating.total == 1 else 's' }}</div></div>
 <div class="dist">{% for i in range(5) %}<div><span class="n">{{ 5 - i }} {{ 'star' if i == 4 else 'stars' }}</span><i style="width:{{ (100 * fb.rating.dist[i] / fb.rating.total)|round|int }}%;min-width:{{ 3 if fb.rating.dist[i] else 0 }}px"></i><span>{{ fb.rating.dist[i] }}</span></div>{% endfor %}</div></div>
 {% if comments %}<div style="margin-top:12px">{% for c in comments %}<div class="q"><span class="stars">{{ '★' * c.stars }}</span> {{ c.comment }}<br><small>{{ c.time }}{% if c.table != '-' %} &middot; Table {{ c.table }}{% endif %}</small></div>{% endfor %}</div>{% endif %}
 {% else %}<p style="color:var(--mut)">No ratings in this period.</p>{% endif %}

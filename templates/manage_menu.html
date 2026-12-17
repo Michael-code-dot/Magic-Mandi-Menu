@@ -1,535 +1,82 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Manage Menu | DEBASA</title>
-    <meta name="theme-color" content="#000000">
-
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,500;0,600;0,700;0,800;1,500&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-<link rel="shortcut icon" href="{{ url_for('static', filename='images/logo.jpeg') }}?v=11" type="image/jpeg">
-    <style>
-        :root {
-            --panel: #060606;
-            --line: rgba(255, 215, 120, 0.12);
-            --line-hi: rgba(255, 215, 120, 0.32);
-            --text: #f6f1e4;
-            --text-2: #b9b09a;
-            --muted: #7d7562;
-            --gold-1: #fff0b8;
-            --gold-2: #f5d77a;
-            --gold-3: #d9ab36;
-            --gold-grad: linear-gradient(135deg, #fff0b8, #f5d77a 28%, #d9ab36 58%, #a8791c);
-            --red: #ff6a82;
-        }
-
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-
-        body {
-            min-height: 100vh;
-            background: #000;
-            color: var(--text);
-            font-family: "Outfit", sans-serif;
-            font-size: 14px;
-            line-height: 1.55;
-        }
-
-        .topbar {
-            padding: 24px 6%;
-            border-bottom: 1px solid var(--line);
-        }
-
-        .brand {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .brand-mark {
-            width: 40px;
-            height: 40px;
-            display: grid;
-            place-items: center;
-            border-radius: 13px;
-            background: var(--gold-grad);
-            color: #1a1204;
-            font-family: "Playfair Display", serif;
-            font-size: 20px;
-            font-weight: 800;
-        }
-
-        .brand-name {
-            font-family: "Playfair Display", serif;
-            font-size: 16px;
-            letter-spacing: 2px;
-            color: var(--gold-2);
-        }
-
-        .brand-sub {
-            color: var(--text-2);
-            font-size: 10px;
-            letter-spacing: 1.4px;
-            text-transform: uppercase;
-        }
-
-        main {
-            padding: 44px 6% 60px;
-        }
-
-        .page {
-            max-width: 1080px;
-            margin: auto;
-        }
-
-        .page-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: flex-end;
-            flex-wrap: wrap;
-            gap: 16px;
-            margin-bottom: 26px;
-        }
-
-        h1 {
-            font-family: "Playfair Display", serif;
-            font-size: 29px;
-            color: white;
-        }
-
-        .page-header p {
-            color: var(--text-2);
-            margin-top: 6px;
-        }
-
-        .header-actions {
-            display: flex;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-
-        .button {
-            min-height: 42px;
-            padding: 0 18px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            border-radius: 12px;
-            font-family: inherit;
-            font-size: 12.5px;
-            font-weight: 600;
-            cursor: pointer;
-            text-decoration: none;
-            transition: 0.3s;
-        }
-
-        .button-sm {
-            min-height: 36px;
-            padding: 0 14px;
-            font-size: 11.5px;
-        }
-
-        .button-primary {
-            color: #1a1204;
-            background: var(--gold-grad);
-            border: none;
-        }
-
-        .button-secondary {
-            background: transparent;
-            color: var(--gold-2);
-            border: 1px solid var(--line-hi);
-        }
-
-        .button-danger {
-            background: transparent;
-            color: var(--red);
-            border: 1px solid rgba(255,106,130,0.3);
-        }
-
-        /* SEARCH BAR */
-        .search-panel {
-            margin-bottom: 18px;
-            padding: 14px;
-            border: 1px solid var(--line);
-            border-radius: 16px;
-            background: rgba(12,12,12,0.88);
-        }
-
-        .search-box {
-            display: flex;
-            align-items: center;
-            gap: 11px;
-            min-height: 48px;
-            padding: 0 15px;
-            border: 1px solid var(--line-hi);
-            border-radius: 12px;
-            background: rgba(255,255,255,0.025);
-            transition: 0.25s;
-        }
-
-        .search-box:focus-within {
-            border-color: var(--gold-2);
-            box-shadow: 0 0 0 3px rgba(245,215,122,0.09);
-        }
-
-        .search-icon {
-            color: var(--gold-2);
-            font-size: 21px;
-        }
-
-        .search-box input {
-            width: 100%;
-            min-width: 0;
-            border: none;
-            outline: none;
-            background: transparent;
-            color: var(--text);
-            font-family: inherit;
-            font-size: 13.5px;
-        }
-
-        .search-box input::placeholder {
-            color: var(--muted);
-        }
-
-        .search-clear {
-            display: none;
-            border: none;
-            background: transparent;
-            color: var(--gold-2);
-            cursor: pointer;
-            font-family: inherit;
-        }
-
-        .search-clear.visible {
-            display: inline-block;
-        }
-
-        .search-meta {
-            display: flex;
-            justify-content: space-between;
-            margin: 9px 3px 0;
-            color: var(--muted);
-            font-size: 11px;
-        }
-
-        /* TABLE */
-        .table-card {
-            position: relative;
-            border-radius: 22px;
-            background: var(--panel);
-            border: 1px solid var(--line);
-            overflow: hidden;
-        }
-
-        .table-scroll {
-            overflow-x: auto;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            min-width: 640px;
-        }
-
-        thead th {
-            text-align: left;
-            padding: 16px 22px;
-            font-size: 10.5px;
-            letter-spacing: 1.6px;
-            text-transform: uppercase;
-            color: var(--text-2);
-            border-bottom: 1px solid var(--line);
-        }
-
-        thead th:last-child {
-            text-align: right;
-        }
-
-        tbody td {
-            padding: 15px 22px;
-            border-bottom: 1px solid var(--line);
-            font-size: 13.5px;
-            vertical-align: middle;
-        }
-
-        tbody tr:last-child td {
-            border-bottom: none;
-        }
-
-        tbody tr:hover td {
-            background: rgba(245,215,122,0.03);
-        }
-
-        .id-cell { color: var(--muted); }
-        .name-cell { color: white; font-weight: 600; }
-        .price-cell { color: var(--gold-2); font-weight: 600; }
-        .actions-cell { text-align: right; white-space: nowrap; }
-        .actions-cell form { display: inline-block; }
-        .actions-cell .button { margin-left: 8px; }
-
-        .badge-category {
-            display: inline-block;
-            padding: 5px 13px;
-            border-radius: 999px;
-            font-size: 11px;
-            color: var(--gold-2);
-            background: rgba(245,215,122,0.08);
-            border: 1px solid var(--line-hi);
-        }
-
-        .empty-row td,
-        .no-results td {
-            text-align: center;
-            padding: 55px 20px;
-            color: var(--muted);
-        }
-
-        .no-results strong {
-            display: block;
-            color: var(--text);
-            margin-bottom: 5px;
-        }
-
-        footer {
-            padding: 20px 6%;
-            display: flex;
-            flex-wrap: wrap;
-            justify-content: space-between;
-            gap: 10px;
-            border-top: 1px solid var(--line);
-            color: var(--muted);
-            font-size: 10px;
-            letter-spacing: 1.4px;
-        }
-
-        footer a {
-            color: inherit;
-            text-decoration: none;
-        }
-
-        .footer-brand { color: var(--gold-3); }
-
-        @media(max-width:640px) {
-            .topbar { padding: 18px 20px; }
-            main { padding: 32px 16px 44px; }
-            h1 { font-size: 24px; }
-            footer {
-                padding: 16px 20px;
-                flex-direction: column;
-                align-items: center;
-                text-align: center;
-            }
-        }
-    </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex,nofollow">
+<title>Menu control | DEBASA</title>
+<link rel="icon" type="image/png" href="{{ url_for('static', filename='images/logo.jpeg') }}">
+{% include '_admin_theme.html' %}
+<style>
+.mm-search{flex:1;min-width:200px;max-width:340px;padding-left:40px;background:#fbfaf6 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%238b867a' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='M20 20l-3.5-3.5'/%3E%3C/svg%3E") no-repeat 14px 50%}
+.mm-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.mm-actions form{display:contents}
+.mm-cat{display:inline-flex;align-items:center;height:24px;padding:0 11px;border-radius:99px;font:600 11.5px var(--ax-font);background:#e7e3d8;border:1px solid var(--ax-line);color:var(--ax-ink2)}
+.mm-tbl{overflow-x:auto}
+.mm-id{font:500 12px var(--ax-mono);color:var(--ax-mute)}
+.mm-name{font-weight:600}
+.mm-price{font-variant-numeric:tabular-nums;white-space:nowrap;font-weight:600}
+.mm-tools{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;align-items:center}
+.mm-count{color:var(--ax-mute);font-size:13px}
+.hide{display:none!important}
+</style>
 </head>
+<body class="ax">
+<div class="ax-app"{% if not session.get('debasa_admin_logged_in') %} style="display:block"{% endif %}>
+{% if session.get('debasa_admin_logged_in') %}{% set active='menu' %}{% include '_admin_rail.html' %}{% endif %}
+<main class="ax-main"{% if not session.get('debasa_admin_logged_in') %} style="padding-left:clamp(16px,3vw,40px)"{% endif %}>
+  <header class="ax-top">
+    <div><h1>Menu control</h1><p>Add, edit or remove dishes from the live menu</p></div>
+    <span class="sp"></span>
+    <a href="/admin" class="ax-btn">Back to admin</a>
+    <a href="/add_menu" class="ax-btn pri"><svg><use href="#i-plus"/></svg>Add new dish</a>
+  </header>
 
-<body>
+  <div class="mm-tools">
+    <input class="ax-input mm-search" id="q" type="search" placeholder="Search dishes" aria-label="Search dishes">
+    <span class="mm-count" id="cnt"></span>
+  </div>
 
-<header class="topbar">
-    <div class="brand">
-        <div class="brand-mark">M</div>
-        <div>
-            <div class="brand-name">MAGIC MANDI &amp; GRILL</div>
-            <div class="brand-sub">Menu Administration</div>
-        </div>
+  <div class="ax-card ax-in" style="padding:10px 6px 6px">
+    <div class="mm-tbl">
+    <table class="ax-tbl" id="tbl">
+      <thead><tr><th>ID</th><th>Dish name</th><th>Category</th><th>Price</th><th style="text-align:right">Actions</th></tr></thead>
+      <tbody>
+      {% if menu %}
+        {% for item in menu %}
+        <tr data-s="{{ (item.name ~ ' ' ~ item.category)|lower }}">
+          <td class="mm-id">#{{ item.id }}</td>
+          <td class="mm-name">{{ item.name }}</td>
+          <td><span class="mm-cat">{{ item.category }}</span></td>
+          <td class="mm-price">KSh {{ item.price }}</td>
+          <td>
+            <div class="mm-actions">
+              <a href="/edit_menu/{{ item.id }}" class="ax-btn sm"><svg><use href="#i-edit"/></svg>Edit</a>
+              <form action="{{ url_for('delete_menu', item_id=item.id) }}" method="POST" onsubmit="return confirm('Are you sure you want to delete {{ item.name|e }}?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="ax-btn sm danger"><svg><use href="#i-trash"/></svg>Delete</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      {% else %}
+        <tr><td colspan="5" class="ax-empty">No menu items found in the database.</td></tr>
+      {% endif %}
+      </tbody>
+    </table>
     </div>
-</header>
-
-<main>
-    <div class="page">
-
-        <div class="page-header">
-            <div>
-                <h1>Manage menu</h1>
-                <p>Add, edit, or remove dishes from the live menu.</p>
-            </div>
-
-            <div class="header-actions">
-                <a href="/admin" class="button button-secondary button-sm">Back to admin</a>
-                <a href="/add_menu" class="button button-primary button-sm">Add new dish</a>
-            </div>
-        </div>
-
-        <!-- SEARCH BAR -->
-        <section class="search-panel">
-            <label class="search-box" for="dishSearch">
-                <span class="search-icon">⌕</span>
-
-                <input
-                    type="search"
-                    id="dishSearch"
-                    placeholder="Search dishes by name, category, ID or price..."
-                    autocomplete="off"
-                >
-
-                <button
-                    type="button"
-                    class="search-clear"
-                    id="clearSearch"
-                >Clear</button>
-            </label>
-
-            <div class="search-meta">
-                <span>Find a dish instantly</span>
-                <span id="searchCount"></span>
-            </div>
-        </section>
-
-        <div class="table-card">
-            <div class="table-scroll">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>ID</th>
-                            <th>Dish name</th>
-                            <th>Category</th>
-                            <th>Price</th>
-                            <th>Actions</th>
-                        </tr>
-                    </thead>
-
-                    <tbody>
-                        {% if menu %}
-                            {% for item in menu %}
-                            <tr>
-                                <td class="id-cell">{{ item.id }}</td>
-
-                                <td class="name-cell">
-                                    {{ item.name }}
-                                </td>
-
-                                <td>
-                                    <span class="badge-category">
-                                        {{ item.category }}
-                                    </span>
-                                </td>
-
-                                <td class="price-cell">
-                                    KSh {{ item.price }}
-                                </td>
-
-                                <td class="actions-cell">
-                                    <a
-                                        href="/edit_menu/{{ item.id }}"
-                                        class="button button-secondary button-sm"
-                                    >Edit</a>
-
-                                    <form
-                                        action="{{ url_for('delete_menu', item_id=item.id) }}"
-                                        method="POST"
-                                        onsubmit="return confirm('Are you sure you want to delete {{ item.name }}?');"
-                                    >
-                                        <input
-                                            type="hidden"
-                                            name="csrf_token"
-                                            value="{{ csrf_token() }}"
-                                        >
-
-                                        <button
-                                            type="submit"
-                                            class="button button-danger button-sm"
-                                        >Delete</button>
-                                    </form>
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        {% else %}
-                            <tr class="empty-row">
-                                <td colspan="5">
-                                    No menu items found in the database.
-                                </td>
-                            </tr>
-                        {% endif %}
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-    </div>
+  </div>
+  <p style="margin:18px 4px 0;color:var(--ax-mute);font-size:12px">DEBASA · <a href="mailto:debasasystems@gmail.com" style="color:var(--ax-blue)">debasasystems@gmail.com</a></p>
 </main>
-
-<footer>
-    <div>&copy; 2026 Magic Mandi &amp; Grill. All rights reserved.</div>
-
-    <div class="footer-brand">
-        DEBASA &middot;
-        <a href="mailto:debasasystems@gmail.com">
-            debasasystems@gmail.com
-        </a>
-    </div>
-</footer>
-
-<!-- SEARCH FUNCTIONALITY -->
+</div>
 <script>
-(function () {
-    const searchInput = document.getElementById("dishSearch");
-    const clearButton = document.getElementById("clearSearch");
-    const searchCount = document.getElementById("searchCount");
-    const tableBody = document.querySelector(".table-card tbody");
-
-    if (!searchInput || !tableBody) return;
-
-    const dishRows = Array.from(
-        tableBody.querySelectorAll("tr")
-    ).filter(row => !row.classList.contains("empty-row"));
-
-    const noResultsRow = document.createElement("tr");
-    noResultsRow.className = "no-results";
-    noResultsRow.style.display = "none";
-
-    noResultsRow.innerHTML = `
-        <td colspan="5">
-            <strong>No dishes found</strong>
-            Try another dish name or category.
-        </td>
-    `;
-
-    tableBody.appendChild(noResultsRow);
-
-    function filterDishes() {
-        const query = searchInput.value
-            .trim()
-            .toLocaleLowerCase();
-
-        let visible = 0;
-
-        dishRows.forEach(row => {
-            const matches = row.textContent
-                .toLocaleLowerCase()
-                .includes(query);
-
-            row.style.display = matches ? "" : "none";
-
-            if (matches) visible++;
-        });
-
-        noResultsRow.style.display =
-            dishRows.length > 0 && visible === 0 ? "" : "none";
-
-        searchCount.textContent = query
-            ? `${visible} of ${dishRows.length} dishes`
-            : `${dishRows.length} dishes`;
-
-        clearButton.classList.toggle(
-            "visible",
-            query.length > 0
-        );
-    }
-
-    searchInput.addEventListener("input", filterDishes);
-
-    clearButton.addEventListener("click", function () {
-        searchInput.value = "";
-        filterDishes();
-        searchInput.focus();
-    });
-
-    filterDishes();
+(function(){
+  var rows=[].slice.call(document.querySelectorAll('#tbl tbody tr[data-s]')),c=document.getElementById('cnt');
+  function n(){var v=rows.filter(function(r){return!r.classList.contains('hide')}).length;c.textContent=rows.length?v+' of '+rows.length+' dishes':''}
+  document.getElementById('q').addEventListener('input',function(e){var q=e.target.value.trim().toLowerCase();rows.forEach(function(r){r.classList.toggle('hide',q&&r.dataset.s.indexOf(q)<0)});n()});
+  n();
 })();
 </script>
-
 </body>
 </html>
