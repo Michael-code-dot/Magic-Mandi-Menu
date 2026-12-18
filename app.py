@@ -2857,6 +2857,62 @@ def record_subscription_payment(subscription_id):
     return redirect(url_for("debasa_growth"))
 
 
+_RECEIPT_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Receipt {{ no }}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e9e6df;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1d1b18}
+.bar{max-width:640px;margin:16px auto 0;padding:0 16px;display:flex;gap:10px;flex-wrap:wrap}
+.bar button,.bar a{height:44px;padding:0 20px;border-radius:99px;border:1px solid #98501f;background:#c4682f;color:#fff;font:600 14px system-ui;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}
+.bar a{background:#fff;color:#1d1b18;border-color:#cfc9bd}
+.sheet{max-width:640px;margin:16px auto 40px;background:#fff;border-radius:16px;padding:34px 34px 28px;box-shadow:0 20px 50px -24px rgba(0,0,0,.35)}
+.hd{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;border-bottom:2px solid #c4682f;padding-bottom:16px}
+.logo{font:700 24px Georgia,serif;letter-spacing:-.5px}.logo small{display:block;font:600 10px system-ui;letter-spacing:2.2px;color:#8a7d6c;margin-top:3px}
+.ttl{text-align:right}.ttl b{display:block;font:700 18px Georgia,serif;letter-spacing:1px}.ttl span{color:#6b6257;font-size:13px}
+.paid{display:inline-block;margin:18px 0 6px;padding:5px 14px;border:2px solid #1c8458;color:#1c8458;border-radius:8px;font:800 14px system-ui;letter-spacing:2px;transform:rotate(-3deg)}
+table{width:100%;border-collapse:collapse;margin-top:10px}td{padding:11px 0;border-bottom:1px solid #eee7da;vertical-align:top}
+td:first-child{color:#7a6f61;width:38%;font-size:13px;text-transform:uppercase;letter-spacing:.8px}td:last-child{font-weight:600}
+.amt td{border-bottom:0;padding-top:16px}.amt td:last-child{font:700 26px Georgia,serif;color:#b5622f}
+.ft{margin-top:22px;padding-top:14px;border-top:1px dashed #cfc9bd;color:#6b6257;font-size:13px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media print{body{background:#fff}.bar{display:none}.sheet{box-shadow:none;margin:0;max-width:none;border-radius:0}@page{size:A5;margin:10mm}}
+</style></head><body>
+<div class="bar"><button onclick="window.print()">Save as PDF / Print</button><a href="{{ back }}">Back</a></div>
+<div class="sheet">
+<div class="hd"><div class="logo">DEBASA QR<small>DIGITAL QR MENUS · MOMBASA</small></div><div class="ttl"><b>PAYMENT RECEIPT</b><span>No. {{ no }}</span></div></div>
+<div class="paid">PAID</div>
+<table>
+<tr><td>Received from</td><td>{{ p.customer_name }}</td></tr>
+<tr><td>Date</td><td>{{ p.payment_date.strftime('%d %B %Y') }}</td></tr>
+<tr><td>For</td><td>{{ p.notes or 'Subscription' }}</td></tr>
+<tr><td>Reference / M-Pesa code</td><td>{{ p.payment_reference }}</td></tr>
+{% if p.expiry_date %}<tr><td>Menu active until</td><td>{{ p.expiry_date.strftime('%d %B %Y') }}</td></tr>{% endif %}
+<tr class="amt"><td>Amount received</td><td>KSh {{ '{:,.0f}'.format(p.amount) }}</td></tr>
+</table>
+<div class="ft"><span>Thank you for choosing DEBASA QR.</span><span>Joseph Mwema · {{ phone }}</span></div>
+</div></body></html>"""
+
+
+@app.route("/debasa-admin/payments/<int:payment_id>/receipt")
+@debasa_admin_required
+def payment_receipt(payment_id):
+    conn = get_pool_conn()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute("SELECT p.id, p.amount, p.payment_date, p.payment_reference, p.notes, "
+                    "s.customer_name, s.expiry_date FROM debasa_subscription_payments p "
+                    "JOIN debasa_subscription s ON s.id = p.subscription_id WHERE p.id = %s", (payment_id,))
+        p = cur.fetchone()
+        cur.close()
+    finally:
+        conn.close()
+    if not p:
+        return "Payment not found", 404
+    resp = make_response(render_template_string(
+        _RECEIPT_PAGE, p=p, no="R-%05d" % p["id"], phone=os.getenv("CONTACT_PHONE", "0759971119"),
+        back=url_for("debasa_growth")))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.route("/debasa-admin/payments/<int:payment_id>/delete", methods=["POST"])
 @debasa_admin_required
 def delete_subscription_payment(payment_id):
@@ -3260,6 +3316,7 @@ _GROWTH_PAGE = _GX_HEAD.replace('<body class="ax"><div class="w">', '<body class
 <h2>Recent payments</h2>
 {% for p in payments %}<div class="card" style="padding:12px 18px"><div class="row"><b>{{ p.customer_name }}</b><span class="mono">{{ p.payment_reference }} · {{ p.payment_date.strftime('%d %b %Y') }}{% if p.notes %} · {{ p.notes }}{% endif %}</span>
   <b style="margin-left:auto">KSh {{ '{:,.0f}'.format(p.amount) }}</b>
+  <a class="btn" style="height:30px;padding:0 12px" href="/debasa-admin/payments/{{ p.id }}/receipt" target="_blank">Receipt</a>
   <form method="POST" action="/debasa-admin/payments/{{ p.id }}/delete" onsubmit="return confirm('Remove this payment record? The expiry date will not change.')" style="margin:0"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn bad" style="height:30px;padding:0 12px" type="submit">Remove</button></form></div></div>
 {% else %}<div class="empty">No payments recorded yet.</div>{% endfor %}
 </div></main></div></body></html>"""
