@@ -817,6 +817,7 @@
 </style>
 
     <script>document.documentElement.className += " js";</script>
+{% if rest and rest.theme_css %}<style>:root{ {{ rest.theme_css|safe }} }.welcome{background:radial-gradient(circle at 50% 45%,var(--panel),var(--bg) 70%)!important}</style>{% endif %}
 </head>
 <body{% if rest %} class="tenant"{% endif %}>
 <a class="skip-link" href="#main">Skip to menu</a>
@@ -2935,6 +2936,125 @@
     sc.addEventListener("click", function () { set(false); });
     ["aiFab", "rateFab", "airFab", "shareFab"].forEach(function (id) { var e = document.getElementById(id); if (e) e.addEventListener("click", function () { setTimeout(function () { set(false); }, 50); }); });
     window.addEventListener("scroll", function () { if (document.body.classList.contains("fabs-open")) set(false); }, { passive: true });
+})();
+</script>
+<style>
+#lgw{position:fixed;top:10px;right:10px;z-index:250;font-family:system-ui,sans-serif}
+html[dir=rtl] #lgw{right:auto;left:10px}
+#lgb{height:34px;padding:0 12px;border-radius:99px;border:1px solid var(--line,rgba(255,255,255,.25));background:rgba(10,12,16,.72);color:#fff;font:600 12px system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(8px)}
+#lgm{display:none;position:absolute;top:40px;right:0;min-width:140px;padding:6px;border-radius:16px;background:var(--panel,#141720);border:1px solid var(--line,rgba(255,255,255,.2));box-shadow:0 18px 40px rgba(0,0,0,.5)}
+html[dir=rtl] #lgm{right:auto;left:0}
+#lgw.open #lgm{display:block}
+#lgm button{display:block;width:100%;text-align:start;padding:9px 12px;border:0;border-radius:11px;background:transparent;color:#fff;font:600 13px system-ui,sans-serif;cursor:pointer}
+#lgm button:hover,#lgm button.on{background:rgba(255,255,255,.12)}
+html[dir=rtl] body{text-align:right}
+html[dir=rtl] .skip-link{left:auto;right:-999px}html[dir=rtl] .skip-link:focus{right:8px;left:auto}
+html[dir=rtl] .card-body,html[dir=rtl] .description{text-align:right}
+</style>
+<div id="lgw" translate="no"><button id="lgb" type="button" aria-label="Language">🌐 EN</button><div id="lgm"><button data-l="en">English</button><button data-l="sw">Kiswahili</button><button data-l="ar">العربية</button><button data-l="so">Soomaali</button><button data-l="fr">Français</button><button data-l="de">Deutsch</button><button data-l="it">Italiano</button><button data-l="zh">中文</button></div></div>
+<script>
+(function(){
+var D={
+"Skip to menu":["Ruka hadi menyu","تخطَّ إلى القائمة","U gudub menu-ga","Aller au menu","Zum Menü springen","Vai al menu","跳到菜单"],
+"Taste the Legacy":["Onja Urithi","تذوّق الأصالة","Dhadhami Hiddaha","Goûtez l'héritage","Schmecken Sie die Tradition","Assapora la tradizione","品味传承"],
+"Welcome":["Karibu","أهلاً بكم","Soo dhowow","Bienvenue","Willkommen","Benvenuti","欢迎"],
+"Menu":["Menyu","القائمة","Menu-ga","Menu","Speisekarte","Menu","菜单"],
+"Today's Special":["Maalum ya Leo","طبق اليوم","Gaar ah maanta","Plat du jour","Tagesgericht","Piatto del giorno","今日特色"],
+"Rate this menu":["Kadiria menyu hii","قيّم هذه القائمة","Qiimee menu-gan","Notez ce menu","Menü bewerten","Valuta questo menu","给菜单评分"],
+"All":["Zote","الكل","Dhammaan","Tout","Alle","Tutti","全部"],
+"Mandi":["Mandi","مندي","Mandi"],"Grill":["Nyama choma","مشويات","Shiilan","Mandi","Mandi","Mandi","曼迪饭"],
+"Breakfast":["Kifungua kinywa","الإفطار","Quraac"],"Coffee":["Kahawa","قهوة","Qaxwo","Petit-déjeuner","Frühstück","Colazione","早餐"],
+"Iced Coffee":["Kahawa baridi","قهوة مثلجة","Qaxwo qabow"],"Juices":["Juisi","عصائر","Casiir","Café glacé","Eiskaffee","Caffè freddo","冰咖啡"],
+"Milkshakes":["Milkshake","ميلك شيك","Milkshake"],"Smoothies":["Smoothie","سموذي","Smoothie","Milk-shakes","Milchshakes","Frullati","奶昔"],
+"Mocktails":["Mocktail","موكتيل","Mocktail"],"Lemonades":["Limau","عصير الليمون","Liimo","Mocktails","Mocktails","Analcolici","无酒精鸡尾酒"],
+"Fruit Chillers":["Vinywaji baridi vya matunda","مشروبات فواكه باردة","Cabitaanno miro qabow","Boissons fruitées glacées","Fruchtige Eisgetränke","Bevande fresche alla frutta","水果冷饮"],
+"Burgers":["Baga","برغر","Burger"],"Pizzas":["Piza","بيتزا","Pizza"],"Pastas":["Pasta","معكرونة","Baasto","Burgers","Burger","Hamburger","汉堡"],
+"Salads":["Saladi","سلطات","Salad"],"Specials":["Maalum","مميزات","Gaar ah","Salades","Salate","Insalate","沙拉"],
+"Snacks":["Vitafunio","وجبات خفيفة","Cuntooyin fudud","Snacks","Snacks","Snack","小吃"],
+"Accompaniments":["Vyakula vya kando","أطباق جانبية","Dhinac-cunno","Accompagnements","Beilagen","Contorni","配菜"],
+"Seafood":["Vyakula vya baharini","مأكولات بحرية","Cunto badeed"],"Biryani":["Biriani","برياني","Biryaani","Fruits de mer","Meeresfrüchte","Frutti di mare","海鲜"],
+"Cakes":["Keki","كعك","Keega"],"Ice Cream":["Aiskrimu","آيس كريم","Jalaato","Gâteaux","Kuchen","Dolci","蛋糕"],
+"Kids Menu":["Menyu ya watoto","قائمة الأطفال","Menu carruureed","Menu enfants","Kindermenü","Menu bambini","儿童菜单"],
+"Soft drinks":["Vinywaji baridi","مشروبات غازية","Cabitaan fudud","Boissons sans alcool","Alkoholfreie Getränke","Bibite analcoliche","软饮"],
+"Extra":["Ziada","إضافات","Dheeraad"],"Add ons":["Ziada","إضافات","Dheeraad","Suppléments","Extras","Extra","加料"],
+"Table":["Meza","طاولة","Miis","Table","Tisch","Tavolo","桌号"],
+"All Dishes":["Vyakula vyote","كل الأطباق","Dhammaan cuntooyinka","Tous les plats","Alle Gerichte","Tutti i piatti","所有菜品"],
+"Finished for today":["Imeisha kwa leo","نفد لهذا اليوم","Maanta way dhammaatay","Épuisé pour aujourd'hui","Heute ausverkauft","Terminato per oggi","今日售罄"],
+"No dishes found here yet.":["Hakuna vyakula hapa bado.","لا توجد أطباق هنا بعد.","Weli cunto halkan lagama helin.","Aucun plat trouvé ici pour le moment.","Hier gibt es noch keine Gerichte.","Nessun piatto trovato qui per ora.","这里暂时没有菜品。"],
+"Try another category or clear your search.":["Jaribu kategoria nyingine au futa utafutaji.","جرّب فئة أخرى أو امسح البحث.","Isku day qayb kale ama tirtir raadinta.","Essayez une autre catégorie ou effacez votre recherche.","Versuchen Sie eine andere Kategorie oder löschen Sie die Suche.","Prova un'altra categoria o cancella la ricerca.","请试试其他分类或清除搜索。"],
+"Powered by":["Imewezeshwa na","بدعم من","Waxaa hawlgeliya","Propulsé par","Bereitgestellt von","Realizzato da","技术支持"],
+"How was your experience?":["Uzoefu wako ulikuwaje?","كيف كانت تجربتك؟","Sidee ahayd khibraddaadu?","Comment s'est passée votre expérience ?","Wie war Ihr Erlebnis?","Com'è stata la tua esperienza?","您的用餐体验如何？"],
+"Tap a star":["Gusa nyota","اضغط على نجمة","Taabo xiddig","Touchez une étoile","Tippen Sie auf einen Stern","Tocca una stella","点击星星"],
+"Send":["Tuma","إرسال","Dir","Envoyer","Senden","Invia","发送"],
+"Thank you for dining with us!":["Asante kwa kula nasi!","شكراً لتناولك الطعام معنا!","Mahadsanid cuntada nala qaadatay!","Merci d'avoir dîné chez nous !","Danke, dass Sie bei uns gegessen haben!","Grazie per aver cenato da noi!","感谢您光临用餐！"],
+"We hope every bite made your day. It was a joy to serve you. Come back soon!":["Tunatumai kila kuuma kilikufurahisha. Ilikuwa furaha kukuhudumia. Karibu tena hivi karibuni!","نتمنى أن كل لقمة أسعدت يومك. كان من دواعي سرورنا خدمتك. نراك قريباً!","Waxaan rajeyneynaa in cunto kasta maalintaada ka farxisay. Waxay ahayd farxad inaan ku adeegno. Dhawaan soo noqo!","Nous espérons que chaque bouchée a illuminé votre journée. Ce fut un plaisir de vous servir. À bientôt !","Wir hoffen, jeder Bissen hat Ihren Tag verschönert. Es war uns eine Freude. Bis bald!","Speriamo che ogni boccone ti abbia reso la giornata migliore. È stato un piacere servirti. A presto!","希望每一口都让您的一天更美好。很高兴为您服务，欢迎再来！"],
+"You're welcome":["Karibu","على الرحب والسعة","Soo dhowow","Avec plaisir","Gern geschehen","Prego","不客气"],
+"Choose a category":["Chagua kategoria","اختر فئة","Dooro qayb","Choisir une catégorie","Kategorie wählen","Scegli una categoria","选择分类"],
+"Menu closed":["Menyu imefungwa","القائمة مغلقة","Menu-ga waa xiran yahay","Menu fermé","Speisekarte geschlossen","Menu chiuso","菜单已关闭"],
+"Thank you for dining with us. We hope to see you again soon!":["Asante kwa kula nasi. Tunatumai kukuona tena hivi karibuni!","شكراً لتناولك الطعام معنا. نأمل أن نراك قريباً!","Mahadsanid cuntada nala qaadatay. Waxaan rajeyneynaa inaan dhawaan kuu aragno!","Merci d'avoir dîné chez nous. Nous espérons vous revoir bientôt !","Danke für Ihren Besuch. Wir hoffen, Sie bald wiederzusehen!","Grazie per aver cenato da noi. Speriamo di rivederti presto!","感谢您光临用餐，期待再次见到您！"],
+"To order again, scan the QR code on your table.":["Ili kuagiza tena, changanua msimbo wa QR kwenye meza yako.","للطلب مرة أخرى، امسح رمز QR على طاولتك.","Si aad mar kale u dalbato, iskaan garee koodka QR ee miiskaaga.","Pour commander à nouveau, scannez le QR code sur votre table.","Zum erneuten Bestellen scannen Sie den QR-Code auf Ihrem Tisch.","Per ordinare di nuovo, scansiona il codice QR sul tuo tavolo.","如需再次点餐，请扫描桌上的二维码。"],
+"Open the menu again":["Fungua menyu tena","افتح القائمة مرة أخرى","Mar kale fur menu-ga","Rouvrir le menu","Menü erneut öffnen","Riapri il menu","重新打开菜单"],
+"Done":["Imekamilika","تم","Dhammaad"],"Top":["Juu","أعلى","Kor"],"More":["Zaidi","المزيد","Dheeraad","Terminé","Fertig","Fatto","完成"],
+"Share":["Shiriki","مشاركة","La wadaag"],"Ask AI":["Uliza AI","اسأل الذكاء","Weydii AI","Partager","Teilen","Condividi","分享"],
+"Menu Assistant":["Msaidizi wa Menyu","مساعد القائمة","Caawiyaha Menu-ga","Assistant du menu","Menü-Assistent","Assistente del menu","菜单助手"],
+"Rate":["Kadiria","قيّم","Qiimee"],"AR Menu":["Menyu ya AR","قائمة AR","Menu AR","Noter","Bewerten","Valuta","评分"],
+"Floating menu":["Menyu inayoelea","القائمة العائمة","Menu sabbaynaya","Menu flottant","Schwebendes Menü","Menu flottante","悬浮菜单"],
+"Details":["Maelezo","التفاصيل","Faahfaahin"],"Real AR":["AR Halisi","AR حقيقي","AR dhab ah","Détails","Details","Dettagli","详情"],
+"Building your 3D dish…":["Inatengeneza chakula chako cha 3D…","جارٍ بناء طبقك ثلاثي الأبعاد…","Waa la dhisayaa cuntadaada 3D…","Création de votre plat en 3D…","Ihr 3D-Gericht wird erstellt…","Creazione del tuo piatto in 3D…","正在生成3D菜品…"],
+"Place it on my table":["Iweke kwenye meza yangu","ضعه على طاولتي","Dul saar miiskayga","Le poser sur ma table","Auf meinem Tisch platzieren","Posizionalo sul mio tavolo","放在我的桌上"],
+"Use the camera view instead":["Tumia mwonekano wa kamera badala yake","استخدم عرض الكاميرا بدلاً من ذلك","Isticmaal muuqaalka kamarada","Utiliser plutôt la vue caméra","Stattdessen Kameraansicht nutzen","Usa invece la vista fotocamera","改用相机视图"],
+"Put a clear pyramid (small end down) in the middle of the screen. Turn the lights down and the screen brightness up.":["Weka piramidi safi (upande mdogo chini) katikati ya skrini. Punguza taa na ongeza mwangaza wa skrini.","ضع هرماً شفافاً (الطرف الصغير للأسفل) في منتصف الشاشة. اخفض الإضاءة وارفع سطوع الشاشة.","Dhig dhidib muuqda (dhamaadka yar hoos) bartamaha shaashadda. Iftiinka hoos u dhig, dhalaalka shaashadda kor u qaad.","Placez une pyramide transparente (pointe vers le bas) au centre de l'écran. Baissez la lumière et montez la luminosité de l'écran.","Stellen Sie eine transparente Pyramide (Spitze nach unten) in die Bildschirmmitte. Dimmen Sie das Licht und erhöhen Sie die Bildschirmhelligkeit.","Metti una piramide trasparente (punta in basso) al centro dello schermo. Abbassa le luci e alza la luminosità dello schermo.","将透明金字塔（尖端朝下）放在屏幕中央。调暗灯光，调高屏幕亮度。"],
+"Close":["Funga","إغلاق","Xir"],"Flip":["Geuza","اقلب","Rog"],"Hologram":["Hologramu","هولوغرام","Hologram","Fermer","Schließen","Chiudi","关闭"],
+"On my table":["Kwenye meza yangu","على طاولتي","Miiskayga","Sur ma table","Auf meinem Tisch","Sul mio tavolo","在我的桌上"],
+"Share this menu":["Shiriki menyu hii","شارك هذه القائمة","La wadaag menu-gan","Partager ce menu","Dieses Menü teilen","Condividi questo menu","分享此菜单"],
+"Send it to a friend, a family chat or your page.":["Tuma kwa rafiki, kikundi cha familia au ukurasa wako.","أرسلها إلى صديق أو مجموعة العائلة أو صفحتك.","U dir saaxiib, koox qoys ama bog kaaga.","Envoyez-le à un ami, à un groupe familial ou à votre page.","Senden Sie es an einen Freund, einen Familienchat oder Ihre Seite.","Invialo a un amico, a una chat di famiglia o alla tua pagina.","发送给朋友、家人群或您的主页。"],
+"Search meals or drinks...":["Tafuta chakula au vinywaji...","ابحث عن وجبات أو مشروبات...","Raadi cunto ama cabitaan...","Rechercher plats ou boissons...","Gerichte oder Getränke suchen...","Cerca piatti o bevande...","搜索菜品或饮品..."],
+"Clear search":["Futa utafutaji","مسح البحث","Tirtir raadinta","Effacer la recherche","Suche löschen","Cancella ricerca","清除搜索"],
+"Choose category":["Chagua kategoria","اختر الفئة","Dooro qayb","Choisir une catégorie","Kategorie wählen","Scegli una categoria","选择分类"],
+"Chat on WhatsApp":["Ongea nasi WhatsApp","تحدث عبر واتساب","WhatsApp nagala hadal","Discuter sur WhatsApp","Auf WhatsApp chatten","Chatta su WhatsApp","通过WhatsApp聊天"],
+"Tell us more (optional)":["Tuambie zaidi (hiari)","أخبرنا المزيد (اختياري)","Noo sheeg wax dheeraad ah (ikhtiyaari)","Dites-nous en plus (facultatif)","Erzählen Sie uns mehr (optional)","Dicci di più (facoltativo)","告诉我们更多（可选）"],
+"e.g. cold drink under 300":["mf. kinywaji baridi chini ya 300","مثال: مشروب بارد أقل من 300","tusaale: cabitaan qabow ka hooseeya 300","ex. boisson fraîche à moins de 300","z. B. kaltes Getränk unter 300","es. bevanda fredda sotto 300","例如：300以下的冷饮"],
+"Categories":["Kategoria","الفئات","Qaybaha","Catégories","Kategorien","Categorie","分类"],
+"Finished dining":["Nimemaliza kula","انتهيت من الطعام","Cuntada waan dhammeeyay","Repas terminé","Essen beendet","Pasto terminato","用餐结束"],
+"Back to top":["Rudi juu","العودة للأعلى","Kor ugu laabo","Retour en haut","Nach oben","Torna su","回到顶部"],
+"Open quick actions":["Fungua vitendo vya haraka","فتح الإجراءات السريعة","Fur ficillada degdegga ah","Ouvrir les actions rapides","Schnellaktionen öffnen","Apri azioni rapide","打开快捷操作"],
+"Ask the menu assistant":["Uliza msaidizi wa menyu","اسأل مساعد القائمة","Weydii caawiyaha menu-ga","Demander à l'assistant du menu","Menü-Assistent fragen","Chiedi all'assistente del menu","询问菜单助手"],
+"Menu assistant":["Msaidizi wa menyu","مساعد القائمة","Caawiyaha menu-ga","Assistant du menu","Menü-Assistent","Assistente del menu","菜单助手"],
+"Take a photo":["Piga picha","التقط صورة","Qaado sawir","Prendre une photo","Foto aufnehmen","Scatta una foto","拍照"],
+"Sending…":["Inatuma…","جارٍ الإرسال…","Waa la dirayaa…","Envoi…","Wird gesendet…","Invio in corso…","发送中…"],
+"Thank you for rating us!":["Asante kwa kutukadiria!","شكراً لتقييمك!","Mahadsanid qiimayntaada!","Merci de nous avoir notés !","Danke für Ihre Bewertung!","Grazie per la tua valutazione!","感谢您的评分！"],
+"Thank you for your feedback!":["Asante kwa maoni yako!","شكراً لملاحظاتك!","Mahadsanid jawaabtaada!","Merci pour votre avis !","Danke für Ihr Feedback!","Grazie per il tuo feedback!","感谢您的反馈！"],
+"Thank you!":["Asante!","شكراً!","Mahadsanid!","Merci !","Danke!","Grazie!","谢谢！"],
+"You may also like":["Unaweza pia kupenda","قد يعجبك أيضاً","Waxaa laga yaabaa inaad jeceshahay","Vous aimerez aussi","Das könnte Ihnen auch gefallen","Potrebbe piacerti anche","您可能还喜欢"],
+"AR could not start. Allow camera access and try again.":["AR haikuanza. Ruhusu kamera kisha jaribu tena.","تعذّر تشغيل AR. اسمح بالوصول إلى الكاميرا وحاول مرة أخرى.","AR ma bilaaban. Oggol kamarada oo dib isku day.","La RA n'a pas pu démarrer. Autorisez l'accès à la caméra et réessayez.","AR konnte nicht gestartet werden. Erlauben Sie den Kamerazugriff und versuchen Sie es erneut.","Impossibile avviare la RA. Consenti l'accesso alla fotocamera e riprova.","AR无法启动。请允许访问相机后重试。"],
+"Point your phone at the table, then tap to place the dish. Walk around it!":["Elekeza simu kwenye meza, kisha gusa kuweka chakula. Tembea kukizunguka!","وجّه هاتفك نحو الطاولة ثم اضغط لوضع الطبق. تجوّل حوله!","U jiid taleefanka miiska, kadibna taabo si aad cuntada u dhigto. Ku wareeg!","Pointez votre téléphone vers la table, puis touchez pour poser le plat. Faites-en le tour !","Richten Sie Ihr Handy auf den Tisch und tippen Sie, um das Gericht zu platzieren. Gehen Sie darum herum!","Punta il telefono verso il tavolo, poi tocca per posizionare il piatto. Giragli intorno!","将手机对准桌面，点击放置菜品。绕着它走一走！"]
+};
+var IDX={en:-1,sw:0,ar:1,so:2,fr:3,de:4,it:5,zh:6},NAMES={en:'EN',sw:'SW',ar:'AR',so:'SO',fr:'FR',de:'DE',it:'IT',zh:'中文'};
+var LK={};Object.keys(D).forEach(function(k){LK[k.toLowerCase()]=D[k]});
+var lang='en';try{lang=localStorage.getItem('mm_lang')||'en'}catch(e){}
+if(!IDX.hasOwnProperty(lang))lang='en';
+var orig=new WeakMap(),origA=new WeakMap(),busy=false;
+function split(s){var m=s.match(/^([^A-Za-z0-9\u0600-\u06FF]*)([\s\S]*?)([^A-Za-z0-9\u0600-\u06FF.…!?)]*)$/);return m?[m[1],m[2].trim(),m[3]]:['',s.trim(),'']}
+function tr(s,l){if(l==='en')return null;var p=split(s);var core=p[1];if(!core)return null;var e=LK[core.toLowerCase()]||LK[core.replace(/[.!?]+$/,'').toLowerCase()];if(!e)return null;var t=e[IDX[l]];return p[0]+t+p[2]}
+function doText(n){var cur=n.nodeValue,st=orig.get(n);if(!st||(cur!==st.t&&cur!==st.o)){st={o:cur,t:cur};orig.set(n,st)}
+ var t=lang==='en'?st.o:(tr(st.o,lang)||st.o);st.t=t;if(cur!==t)n.nodeValue=t}
+var ATTRS=['placeholder','aria-label','title'];
+function doEl(el){if(!el.hasAttribute)return;ATTRS.forEach(function(a){if(!el.hasAttribute(a))return;var m=origA.get(el);if(!m){m={};origA.set(el,m)}var cur=el.getAttribute(a),st=m[a];if(!st||(cur!==st.t&&cur!==st.o)){st={o:cur,t:cur};m[a]=st}
+ var t=lang==='en'?st.o:(tr(st.o,lang)||st.o);st.t=t;if(cur!==t)el.setAttribute(a,t)})}
+function walk(root){if(root.nodeType===3){if(root.parentNode&&/^(SCRIPT|STYLE|TEXTAREA)$/.test(root.parentNode.nodeName))return;doText(root);return}
+ if(root.nodeType!==1)return;if(root.id==='lgw'||root.getAttribute('translate')==='no')return;var nm=root.nodeName;if(nm==='SCRIPT'||nm==='STYLE')return;doEl(root);
+ for(var c=root.firstChild;c;c=c.nextSibling)walk(c)}
+function apply(){busy=true;try{walk(document.body)}finally{busy=false}
+ var h=document.documentElement;h.lang=lang;h.dir=lang==='ar'?'rtl':'ltr';
+ document.getElementById('lgb').textContent='🌐 '+NAMES[lang];
+ [].forEach.call(document.querySelectorAll('#lgm button'),function(b){b.classList.toggle('on',b.dataset.l===lang)})}
+var pending=false;
+new MutationObserver(function(ms){if(busy||lang==='en')return;if(pending)return;pending=true;setTimeout(function(){pending=false;apply()},60)}).observe(document.body,{childList:true,subtree:true,characterData:true});
+var w=document.getElementById('lgw');
+document.getElementById('lgb').onclick=function(e){e.stopPropagation();w.classList.toggle('open')};
+document.addEventListener('click',function(){w.classList.remove('open')});
+document.getElementById('lgm').onclick=function(e){var b=e.target.closest('button');if(!b)return;lang=b.dataset.l;try{localStorage.setItem('mm_lang',lang)}catch(x){}w.classList.remove('open');apply()};
+apply();
 })();
 </script>
 </body>
