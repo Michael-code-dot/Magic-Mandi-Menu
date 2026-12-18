@@ -297,6 +297,7 @@ def init_db():
     _col("debasa_qr_settings", "google_review_url", "VARCHAR(500) NOT NULL DEFAULT ''")
     _col("restaurants", "google_review_url", "VARCHAR(500) NOT NULL DEFAULT ''")
     _col("restaurants", "admin_pass_hash", "VARCHAR(255) NOT NULL DEFAULT ''")
+    _col("restaurants", "theme", "VARCHAR(20) NOT NULL DEFAULT ''")
     _col("debasa_subscription", "restaurant_id", "INT NOT NULL DEFAULT 0")
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS tenant_scans (
@@ -1067,7 +1068,7 @@ def build_menu_page(table):
 def log_event():
     data = request.get_json(silent=True) or {}
     kind = str(data.get("kind") or "")
-    if kind not in ("ar_open", "ai_use"):
+    if kind not in ("ar_open", "ai_use", "g_tap"):
         return jsonify(ok=False), 400
     ua = request.headers.get("User-Agent", "")
     if not ua or BOT_RE.search(ua) or session.get("debasa_admin_logged_in"):
@@ -1606,6 +1607,21 @@ def _brand_swap(page, name):
     return page
 
 
+
+MENU_THEMES = {
+    "ocean":   ("Ocean",   "--bg:#07111a;--panel:#0f1c2a;--red-1:#38bdf8;--red-2:#0284c7;--red-3:#0c4a6e;--gold-1:#e0f2fe;--gold-2:#67e8f9;--gold-3:#3b82f6;--line:rgba(103,232,249,.22)"),
+    "emerald": ("Emerald", "--bg:#07120d;--panel:#0f1d16;--red-1:#34d399;--red-2:#059669;--red-3:#064e3b;--gold-1:#ecfccb;--gold-2:#facc15;--gold-3:#84cc16;--line:rgba(250,204,21,.22)"),
+    "royal":   ("Royal",   "--bg:#0d0a16;--panel:#171226;--red-1:#a78bfa;--red-2:#7c3aed;--red-3:#4c1d95;--gold-1:#fde68a;--gold-2:#f59e0b;--gold-3:#f472b6;--line:rgba(167,139,250,.25)"),
+    "rose":    ("Rose",    "--bg:#14080c;--panel:#1f0f15;--red-1:#fb7185;--red-2:#e11d48;--red-3:#881337;--gold-1:#ffe4e6;--gold-2:#fda4af;--gold-3:#f97316;--line:rgba(253,164,175,.25)"),
+    "copper":  ("Copper",  "--bg:#120c08;--panel:#1d140d;--red-1:#fb923c;--red-2:#c2410c;--red-3:#7c2d12;--gold-1:#fde68a;--gold-2:#d97706;--gold-3:#b45309;--line:rgba(217,119,6,.28)"),
+}
+
+
+def _theme_css(key):
+    t = MENU_THEMES.get(key or "")
+    return t[1] if t else ""
+
+
 def get_restaurant_by_slug(slug):
     now = time.time()
     hit = RESTAURANT_CACHE.get(slug)
@@ -1613,7 +1629,7 @@ def get_restaurant_by_slug(slug):
         return hit[1]
     cur = get_db().cursor(dictionary=True)
     try:
-        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled, google_review_url FROM restaurants WHERE slug = %s", (slug,))
+        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled, google_review_url, theme FROM restaurants WHERE slug = %s", (slug,))
         row = cur.fetchone()
     finally:
         cur.close()
@@ -1651,7 +1667,8 @@ def _build_tenant_page(slug, table):
     name = rest["name"]
     view = {"name": name, "logo_url": _img_url(rest["logo"]) or _initial_logo(name),
             "banner_url": _img_url(rest["banner"]),
-            "id": rest["id"], "greview": rest.get("google_review_url") or ""}
+            "id": rest["id"], "greview": rest.get("google_review_url") or "",
+            "theme_css": _theme_css(rest.get("theme"))}
     page = render_template("index.html", menu=menu, table=table, whatsapp=_clean_phone(rest["phone"]),
                            special=get_special(rest["id"]), rest=view, categories=cats)
     return _brand_swap(page, name)
@@ -1764,6 +1781,10 @@ _REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-
 <p class="sub noprint"><a href="/debasa-admin/restaurants">← All restaurants</a></p>
 <h1>{{ r.name }}</h1><p class="sub">Menu link: <code>{{ base }}/r/{{ r.slug }}</code> · <a href="/r/{{ r.slug }}" target="_blank">Open menu</a></p>
 
+<div class="card noprint"><h2>Menu look</h2>
+<p class="sub" style="margin-bottom:10px">Pick the colours guests see on this hotel's menu. Guests can also switch language (English, Kiswahili, Arabic, Somali) with the button at the top.</p>
+<div class="row" id="thm"><button type="button" class="{{ '' if not r.theme else 'ghost' }}" data-t="">Classic gold</button>{% for k, v in themes.items() %}<button type="button" class="{{ '' if r.theme == k else 'ghost' }}" data-t="{{ k }}">{{ v[0] }}</button>{% endfor %}</div>
+<p class="sub" id="thmM" style="margin-top:8px"></p></div>
 <div class="card noprint"><h2>Hotel's own admin</h2>
 <p class="sub" style="margin-bottom:8px">The hotel signs in at <code>{{ base }}/h/{{ r.slug }}/admin</code> to manage its own dishes and photos. {% if r.has_pw %}<b>A password is set.</b>{% else %}<b>No password yet, so the hotel cannot sign in.</b>{% endif %}</p>
 <label>New password (6 or more characters)</label><input type="text" id="hp" maxlength="64" autocomplete="off">
@@ -1813,6 +1834,7 @@ document.getElementById("hpS").onclick=function(){hpApi({password:document.getEl
 document.getElementById("hpG").onclick=function(){hpApi({generate:1}).then(function(d){hpM.textContent=d.ok?"New password: "+d.password+" (send it to the hotel on WhatsApp, it is shown only now)":d.error})};
 var hpR=document.getElementById("hpR");if(hpR)hpR.onclick=function(){if(confirm("Switch the hotel's own login off?"))hpApi({remove:1}).then(function(d){hpM.textContent=d.ok?"Hotel login switched off.":d.error})};
 function api(b){b.rid=RID;return fetch("/debasa-admin/restaurants/api",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-CSRFToken":CSRF},body:JSON.stringify(b)}).then(function(r){return r.json()})}
+var thm=document.getElementById("thm");thm.onclick=function(e){var b=e.target.closest("button");if(!b)return;api({action:"theme",theme:b.dataset.t}).then(function(d){if(d&&d.ok!==false){[].forEach.call(thm.children,function(x){x.className="ghost"});b.className="";document.getElementById("thmM").textContent="Saved. The menu updates within a minute."}})};
 function go(b,ok,reload){api(b).then(function(j){if(!j.ok){say(j.error||"Could not save");return}say(ok);if(reload)setTimeout(function(){location.reload()},500)}).catch(function(){say("No connection")})}
 function v(id){return document.getElementById(id).value}
 saveD.onclick=function(){go({action:"update",name:v("dn"),phone:v("dp"),logo:v("dl"),banner:v("db"),enabled:de.checked},"Saved",true)};
@@ -1854,7 +1876,7 @@ def debasa_restaurant(rid):
         return redirect(url_for("debasa_restaurants"))
     cur = get_db().cursor(dictionary=True)
     try:
-        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled, (admin_pass_hash <> '') AS has_pw FROM restaurants WHERE id = %s", (rid,))
+        cur.execute("SELECT id, slug, name, phone, logo, banner, enabled, theme, (admin_pass_hash <> '') AS has_pw FROM restaurants WHERE id = %s", (rid,))
         r = cur.fetchone()
         if not r:
             return "Not found", 404
@@ -1866,7 +1888,7 @@ def debasa_restaurant(rid):
     finally:
         cur.close()
     cats = sorted({(d["category"] or "").strip() for d in dishes if (d["category"] or "").strip()})
-    return render_template_string(_REST_MANAGE_PAGE, r=r, sp=sp, dishes=dishes, cats=cats, base=_rest_base())
+    return render_template_string(_REST_MANAGE_PAGE, r=r, sp=sp, dishes=dishes, cats=cats, base=_rest_base(), themes=MENU_THEMES)
 
 
 @app.route("/debasa-admin/restaurants/api", methods=["POST"])
@@ -1916,6 +1938,11 @@ def debasa_restaurants_api():
             cur.execute("UPDATE restaurants SET name=%s, phone=%s, logo=%s, banner=%s, enabled=%s WHERE id=%s",
                         (name, _clean_phone(d.get("phone")), str(d.get("logo") or "").strip()[:255],
                          str(d.get("banner") or "").strip()[:255], 1 if d.get("enabled") else 0, rid))
+        elif action == "theme":
+            key = str(d.get("theme") or "")
+            if key and key not in MENU_THEMES:
+                return jsonify(ok=False, error="Unknown look."), 400
+            cur.execute("UPDATE restaurants SET theme=%s WHERE id=%s", (key, rid))
         elif action == "special":
             title = str(d.get("title") or "").strip()[:80]
             cur.execute("INSERT IGNORE INTO menu_special (id) VALUES (%s)", (rid,))
@@ -3982,6 +4009,10 @@ def analytics_data(range_key="30", table_f=None, guest_f=None, date_from=None, d
                 "SELECT e.id, e.event_at, e.visitor_id, " + _tbl_sql("e", "event_at") +
                 " FROM menu_events e WHERE e.kind = 'ar_open' AND e.event_at >= %s AND e.event_at < %s "
                 "ORDER BY e.id DESC LIMIT 300", (r_from, r_to))
+            g_sum = one(
+                "SELECT COUNT(*) AS total, COUNT(DISTINCT visitor_id) AS guests, "
+                "SUM(event_at >= %s) AS today FROM menu_events "
+                "WHERE kind = 'g_tap' AND event_at >= %s AND event_at < %s", (d0, r_from, r_to))
             ai_sum = one(
                 "SELECT COUNT(*) AS total, COUNT(DISTINCT visitor_id) AS guests, "
                 "SUM(event_at >= %s) AS today FROM menu_events "
@@ -4081,6 +4112,11 @@ def analytics_data(range_key="30", table_f=None, guest_f=None, date_from=None, d
                 "name": guest_name(r["visitor_id"]),
                 "phone": dev.get(r["visitor_id"], ""),
             } for r in ar_rows],
+        },
+        "g": {
+            "total": num(g_sum.get("total")),
+            "today": num(g_sum.get("today")),
+            "guests": num(g_sum.get("guests")),
         },
         "ai": {
             "total": num(ai_sum.get("total")),

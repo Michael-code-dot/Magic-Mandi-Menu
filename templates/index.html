@@ -2883,6 +2883,7 @@
         var a = document.createElement("a");
         a.id = "rateGoogle"; a.href = u; a.target = "_blank"; a.rel = "noopener";
         a.textContent = "\u2B50 Share this on Google";
+        a.addEventListener("click", function () { if (window.MM_TENANT) return; try { fetch("/event", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", keepalive: true, body: JSON.stringify({ kind: "g_tap", table: TABLE }) }); } catch (e) {} });
         a.style.cssText = "display:block;margin-top:12px;padding:11px 14px;border-radius:99px;text-align:center;font-weight:600;text-decoration:none;background:#fff;color:#111;border:1px solid rgba(0,0,0,.12)";
         box.appendChild(a);
     }
