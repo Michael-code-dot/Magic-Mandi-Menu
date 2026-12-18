@@ -2879,7 +2879,7 @@
     function saved() { try { localStorage.setItem(KEY, JSON.stringify({ v: picked, t: Date.now() })); } catch (e) {} }
     function showGoogle() {
         var u = window.MM_GREVIEW || "";
-        if (picked < 4 || !/^https:\/\//.test(u) || document.getElementById("rateGoogle")) return;
+        if (!picked || !/^https:\/\//.test(u) || document.getElementById("rateGoogle")) return;
         var a = document.createElement("a");
         a.id = "rateGoogle"; a.href = u; a.target = "_blank"; a.rel = "noopener";
         a.textContent = "\u2B50 Share this on Google";
