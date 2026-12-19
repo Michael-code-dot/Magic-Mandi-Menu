@@ -1781,6 +1781,9 @@ _REST_MANAGE_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-
 <p class="sub noprint"><a href="/debasa-admin/restaurants">← All restaurants</a></p>
 <h1>{{ r.name }}</h1><p class="sub">Menu link: <code>{{ base }}/r/{{ r.slug }}</code> · <a href="/r/{{ r.slug }}" target="_blank">Open menu</a></p>
 
+<div class="card noprint"><h2>Table QR stickers</h2>
+<p class="sub" style="margin-bottom:10px">Makes a print-ready page with one QR sticker for every table of this hotel. The QR opens this hotel's menu at that table.</p>
+<form method="GET" action="/debasa-admin/restaurants/{{ r.id }}/stickers" class="row"><div><label>How many tables?</label><input type="number" name="n" value="10" min="1" max="200" style="width:110px"></div><button type="submit">Make stickers</button></form></div>
 <div class="card noprint"><h2>Menu look</h2>
 <p class="sub" style="margin-bottom:10px">Pick the colours guests see on this hotel's menu. Guests can also switch language (English, Kiswahili, Arabic, Somali) with the button at the top.</p>
 <div class="row" id="thm"><button type="button" class="{{ '' if not r.theme else 'ghost' }}" data-t="">Classic gold</button>{% for k, v in themes.items() %}<button type="button" class="{{ '' if r.theme == k else 'ghost' }}" data-t="{{ k }}">{{ v[0] }}</button>{% endfor %}</div>
@@ -1889,6 +1892,63 @@ def debasa_restaurant(rid):
         cur.close()
     cats = sorted({(d["category"] or "").strip() for d in dishes if (d["category"] or "").strip()})
     return render_template_string(_REST_MANAGE_PAGE, r=r, sp=sp, dishes=dishes, cats=cats, base=_rest_base(), themes=MENU_THEMES)
+
+
+_STICKER_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Table stickers - {{ name }}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e9e6df;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1d1b18}
+.bar{max-width:820px;margin:14px auto;padding:0 14px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.bar label{display:block;font-size:12px;color:#6b6257;margin-bottom:3px}
+.bar input{height:42px;width:100px;padding:0 10px;border:1px solid #cfc9bd;border-radius:10px;font:inherit}
+.bar button,.bar a{height:42px;padding:0 18px;border-radius:99px;border:1px solid #98501f;background:#c4682f;color:#fff;font:600 14px system-ui;cursor:pointer;display:inline-flex;align-items:center;text-decoration:none}
+.bar a{background:#fff;color:#1d1b18;border-color:#cfc9bd}
+.note{max-width:820px;margin:0 auto 12px;padding:0 14px;color:#6b6257;font-size:13px}
+.sheet{max-width:820px;margin:0 auto 30px;display:grid;grid-template-columns:repeat(2,1fr);gap:12px;padding:0 14px}
+.st{background:#fff;border:1px dashed #b9b1a3;border-radius:6px;padding:14px 14px 12px;text-align:center;break-inside:avoid;page-break-inside:avoid}
+.st .hn{font:700 15px Georgia,serif;margin-bottom:6px;min-height:20px}
+.st .qr{width:100%;max-width:230px;margin:0 auto}.st .qr svg{width:100%;height:auto;display:block}
+.st .sc{font:800 22px system-ui;letter-spacing:1px;margin-top:4px}
+.st .tb{font:700 17px system-ui;letter-spacing:2px;margin-top:2px}
+@media print{body{background:#fff}.bar,.note{display:none}.sheet{max-width:none;gap:6mm;padding:0;margin:0}.st{border:1px dashed #999;border-radius:0}
+@page{size:A4;margin:8mm}.st{padding:6mm 5mm 5mm}.st .qr{max-width:56mm}.st .hn{font-size:13px;margin-bottom:3mm}.st .sc{font-size:19px}.st .tb{font-size:15px}}
+</style></head><body>
+<form class="bar" method="GET"><div><label>Tables</label><input type="number" name="n" value="{{ n }}" min="1" max="200"></div><div><label>Start at</label><input type="number" name="start" value="{{ start }}" min="1" max="500"></div><button type="submit">Update</button><button type="button" onclick="window.print()">Print / Save as PDF</button><a href="{{ back }}">Back</a></form>
+<div class="note">Scan one sticker with your phone before you print. Print on A4 (6 per page), or choose "Save as PDF" and take it to the print shop. Link example: <code>{{ example }}</code></div>
+<div class="sheet">{% for t in items %}<div class="st"><div class="hn">{{ name }}</div><div class="qr">{{ t.svg|safe }}</div><div class="sc">SCAN MENU</div><div class="tb">TABLE {{ t.n }}</div></div>{% endfor %}</div>
+</body></html>"""
+
+
+@app.route("/debasa-admin/restaurants/<int:rid>/stickers")
+@debasa_admin_required
+def debasa_restaurant_stickers(rid):
+    import qrmini
+    cur = get_db().cursor(dictionary=True)
+    try:
+        cur.execute("SELECT id, slug, name FROM restaurants WHERE id = %s", (rid,))
+        r = cur.fetchone()
+    finally:
+        cur.close()
+    if not r:
+        return "Not found", 404
+    try:
+        n = max(1, min(200, int(request.args.get("n", 10))))
+        start = max(1, min(500, int(request.args.get("start", 1))))
+    except ValueError:
+        n, start = 10, 1
+    base = os.getenv("QR_REDIRECT_BASE", "https://michael-code-dot.github.io/hotel-qr-redirect/")
+    if not base.endswith("/"):
+        base += "/"
+    slug = "" if rid == 1 else re.sub(r"[^a-zA-Z0-9_-]", "", r["slug"] or "")
+
+    def link(t):
+        return "%s?r=%s&table=%d" % (base, slug, t) if slug else "%s?table=%d" % (base, t)
+    items = [{"n": t, "svg": qrmini.svg(link(t))} for t in range(start, start + n)]
+    resp = make_response(render_template_string(
+        _STICKER_PAGE, name=r["name"], items=items, n=n, start=start, example=link(start),
+        back=url_for("debasa_restaurant", rid=rid) if rid != 1 else url_for("debasa_restaurants")))
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/debasa-admin/restaurants/api", methods=["POST"])
